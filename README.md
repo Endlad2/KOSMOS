@@ -87,6 +87,27 @@ Requirements: a Rust toolchain with the `x86_64-unknown-none`,
 `mkfs.vfat`, `mtools`, QEMU, the OVMF firmware and the mingw linker.  `doctor`
 tells you what is missing.
 
+### The toolchain directory
+
+KOSMOS is developed on a machine with no root, so its prerequisites live in
+`.tools/`, next to the source tree rather than installed system wide.  That
+directory is *not* in the repository: it is a build prerequisite, like a
+compiler, and tracking it would put a gigabyte of downloaded binaries and a
+third-party library's source into a clean room project.
+
+`kosmos_build.py` looks there first and falls back to `PATH`, so a normal
+development machine with the packages installed needs nothing special:
+
+```
+KOSMOS/
+  .tools/            not tracked
+    cargo/           CARGO_HOME
+    rustup/          RUSTUP_HOME
+    fasm/fasm
+    sysroot/         QEMU, OVMF, mingw binutils, mtools
+  KOSMOS/            the source tree - this is what the repository contains
+```
+
 ### Verifying
 
 `test` is the part that makes every claim above checkable.  It boots the image,
