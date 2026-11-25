@@ -160,8 +160,11 @@ pub unsafe fn enter_nested(entry: u64, stack_top: u64, kernel_stack_top: u64) ->
     // nested entry is that the child runs arbitrary code in between - code that
     // is entitled to clobber every register it likes.  Anything this function
     // needs after the child returns has to be in memory.
+    /// How deep [`enter_nested`] may recurse.
+    const MAX_NESTING: usize = 8;
+
     let index = NESTING.load(Ordering::Relaxed);
-    if index >= SAVED_RSP0.len() {
+    if index >= MAX_NESTING {
         return u64::MAX;
     }
     // SAFETY: single threaded, and `index` is unique to this nesting level.
