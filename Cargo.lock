@@ -82,6 +82,7 @@ name = "kosmos-fat"
 version = "0.1.0"
 dependencies = [
  "kosmos-block",
+ "kosmos-rtc",
 ]
 
 [[package]]
@@ -100,6 +101,7 @@ dependencies = [
  "kosmos-log",
  "kosmos-pe",
  "kosmos-port-io",
+ "kosmos-rtc",
  "kosmos-serial",
  "kosmos-win32",
 ]
@@ -127,6 +129,13 @@ name = "kosmos-port-io"
 version = "0.1.0"
 
 [[package]]
+name = "kosmos-rtc"
+version = "0.1.0"
+dependencies = [
+ "kosmos-port-io",
+]
+
+[[package]]
 name = "kosmos-serial"
 version = "0.1.0"
 dependencies = [
@@ -143,6 +152,7 @@ name = "kosmos-win32"
 version = "0.1.0"
 dependencies = [
  "kosmos-log",
+ "kosmos-rtc",
 ]
 
 [[package]]

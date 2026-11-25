@@ -15,6 +15,8 @@ use alloc::vec::Vec;
 /// One directory entry as the file system sees it.
 #[derive(Debug, Clone)]
 pub struct FileInfo {
+    /// Last write time as a DOS packed date and time, or zero when unknown.
+    pub timestamp: u32,
     /// Name, without a path.
     pub name: String,
     /// Size in bytes.
@@ -119,6 +121,9 @@ pub trait Host {
 
     /// Move or rename a file.
     fn rename(&mut self, from: &str, to: &str) -> bool;
+
+    /// The current date and time, or `None` when there is no clock.
+    fn system_time(&mut self) -> Option<kosmos_rtc::DateTime>;
 
     /// Map `size` bytes of zeroed memory into the calling process and return its
     /// address.

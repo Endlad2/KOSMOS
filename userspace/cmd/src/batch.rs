@@ -16,7 +16,8 @@
 //! GOTO label           jump
 //! :label               a jump target
 //! IF ... command       conditional execution
-//! CALL file            run another batch file and come back
+//! CALL file args       run another batch file and come back
+//! SHIFT                drop the first positional argument
 //! ```
 //!
 //! # Why a separate module
@@ -68,12 +69,30 @@ pub fn run(
     echo: bool,
     execute: &mut dyn FnMut(&str) -> Option<i32>,
 ) -> Option<Outcome> {
-    run_inner(path, echo, execute, 0)
+    run_with_arguments(path, echo, &[], execute)
+}
+
+/// Run a batch file with positional arguments.
+///
+/// `%0` is the batch file's own name and `%1` onwards are the arguments, which
+/// is what makes a batch file a subroutine rather than a fixed script.
+pub fn run_with_arguments(
+    path: &str,
+    echo: bool,
+    arguments: &[alloc::string::String],
+    execute: &mut dyn FnMut(&str) -> Option<i32>,
+) -> Option<Outcome> {
+    // `%0` is the script itself, so the caller's arguments start at `%1`.
+    let mut positional = alloc::vec::Vec::with_capacity(arguments.len() + 1);
+    positional.push(alloc::string::String::from(path));
+    positional.extend_from_slice(arguments);
+    run_inner(path, echo, &mut positional, execute, 0)
 }
 
 fn run_inner(
     path: &str,
     mut echo: bool,
+    positional: &mut alloc::vec::Vec<alloc::string::String>,
     execute: &mut dyn FnMut(&str) -> Option<i32>,
     depth: usize,
 ) -> Option<Outcome> {
@@ -98,6 +117,13 @@ fn run_inner(
             continue;
         }
 
+        // Substitute the positional arguments for the whole line, before the
+        // keyword is looked at: `ECHO %1` has to print the argument, and so does
+        // `IF EXIST %1` and every other form.  Doing it per-arm was a bug that
+        // only showed up once a script actually used an argument.
+        let substituted = substitute(trimmed, positional);
+        let trimmed = substituted.as_str();
+
         // A leading `@` suppresses the echo for this one line.
         let (suppress, body) = match trimmed.strip_prefix('@') {
             Some(rest) => (true, rest.trim()),
@@ -115,17 +141,18 @@ fn run_inner(
             "REM" | "::" => continue,
             ":" => continue,
             "ECHO" | "ECHO." => {
-                if body.len() > 4 {
-                    let argument = body[4..].trim();
-                    if argument.eq_ignore_ascii_case("OFF") {
-                        echo = false;
-                    } else if argument.eq_ignore_ascii_case("ON") {
-                        echo = true;
-                    } else {
-                        console::println(argument);
-                    }
-                } else {
-                    console::println("");
+                // `ECHO OFF` and `ECHO ON` control the interpreter, so they are
+                // handled here.  Everything else is a *print*, which the shell
+                // already knows how to do - and doing it there rather than here
+                // is what makes `%NAME%` expand in a batch file, because the
+                // shell's expansion runs before it parses the line.
+                let argument = if body.len() > 4 { body[4..].trim() } else { "" };
+                if argument.eq_ignore_ascii_case("OFF") {
+                    echo = false;
+                } else if argument.eq_ignore_ascii_case("ON") {
+                    echo = true;
+                } else if let Some(code) = execute(body) {
+                    return Some(Outcome::Done { exit_code: Some(code), echo });
                 }
             }
             "GOTO" => {
@@ -139,19 +166,33 @@ fn run_inner(
                 }
             }
             "IF" => {
-                if let Some(command) = evaluate_if(body) {
+                if let Some(command) = evaluate_if(body, positional) {
                     if let Some(code) = execute(&command) {
                         return Some(Outcome::Done { exit_code: Some(code), echo });
                     }
                     directory_changed = true;
                 }
             }
+            "SHIFT" => {
+                // Drops `%1`; everything after it moves down one.
+                if positional.len() > 1 {
+                    positional.remove(1);
+                }
+            }
             "CALL" => {
                 // `CALL` is a *call*: the nested file runs and this one carries
                 // on afterwards.  Only an `EXIT` inside it ends the session, and
                 // that is what the exit code reports.
-                let target = body[4..].trim();
-                if let Some(nested) = run_inner(target, echo, execute, depth + 1) {
+                //
+                // Everything after the file name becomes the callee's arguments.
+                let rest = body[4..].trim();
+                let (target, arguments) = split_call(rest);
+                let mut nested_positional = alloc::vec::Vec::new();
+                nested_positional.push(alloc::string::String::from(target));
+                nested_positional.extend(arguments.iter().map(|word| alloc::string::String::from(*word)));
+                if let Some(nested) =
+                    run_inner(target, echo, &mut nested_positional, execute, depth + 1)
+                {
                     match nested {
                         Outcome::Done { exit_code, echo: nested_echo } => {
                             echo = nested_echo;
@@ -218,7 +259,7 @@ fn first_word(text: &str) -> &str {
 ///
 /// String comparison (`IF "%1"=="x"`) needs environment variables, which KOSMOS
 /// does not have yet, so it is not accepted rather than silently mis-evaluated.
-fn evaluate_if(body: &str) -> Option<String> {
+fn evaluate_if(body: &str, positional: &[alloc::string::String]) -> Option<String> {
     let rest = body[2..].trim();
     let (negate, rest) = match rest.strip_prefix("NOT ") {
         Some(rest) => (true, rest.trim()),
@@ -233,11 +274,11 @@ fn evaluate_if(body: &str) -> Option<String> {
     };
     // Recover the original spelling of the path: the upper case copy was only
     // used to find the keyword.
-    let path = rest[rest.len() - after.len()..].trim();
-    let (path, command) = split_path_and_command(path);
+    let path = substitute(rest[rest.len() - after.len()..].trim(), positional);
+    let (path, command) = split_path_and_command(&path);
     let exists = files::exists(path) || files::is_directory(path);
     if exists != negate {
-        Some(command.to_string())
+        Some(alloc::string::String::from(command))
     } else {
         None
     }
@@ -259,6 +300,37 @@ fn split_path_and_command(text: &str) -> (&str, &str) {
     }
     // No existing path: the whole thing is the path and there is nothing to run.
     (text.trim(), "")
+}
+
+/// Replace `%1`..`%9` and `%0` with the positional arguments.
+///
+/// The batch interpreter does this itself rather than borrowing the
+/// environment's expansion because the arguments are per-file and belong to the
+/// interpreter, not to the shell that started it.
+fn substitute(text: &str, positional: &[alloc::string::String]) -> alloc::string::String {
+    let bytes = text.as_bytes();
+    let mut out = alloc::string::String::with_capacity(text.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 1 < bytes.len() && bytes[index + 1].is_ascii_digit() {
+            let position = (bytes[index + 1] - b'0') as usize;
+            if let Some(argument) = positional.get(position) {
+                out.push_str(argument);
+            }
+            index += 2;
+            continue;
+        }
+        out.push(bytes[index] as char);
+        index += 1;
+    }
+    out
+}
+
+/// Split `CALL file args` into the file and its arguments.
+fn split_call(text: &str) -> (&str, alloc::vec::Vec<&str>) {
+    let mut words = text.split_whitespace();
+    let target = words.next().unwrap_or("");
+    (target, words.collect())
 }
 
 /// Split a file into lines, dropping the terminator and any byte order mark.

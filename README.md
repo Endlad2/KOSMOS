@@ -27,6 +27,7 @@ KOSMOS/
     kosmos-fat/               read-only FAT32
     kosmos-pe/                PE32/PE32+ images: parse, map, relocate, import
     kosmos-syscall/           the system call stubs user programs call
+    kosmos-rtc/               the CMOS clock, and FAT date and time packing
   boot/bootloader/            boot loader: architecture dispatch + shared logic
     amd64/                    x86_64 platform crate
       bios/                   legacy BIOS: fasm stage 1/2 + Rust long mode loader
@@ -101,11 +102,12 @@ implementation with the Windows calling convention and returns the result.  The
 program never sees kernel code and the kernel never trusts the program's stack.
 
 `cmd.exe` is built for `x86_64-pc-windows-gnu` and linked with no CRT startup,
-no C runtime and no borrowed source.  It implements `CD`, `CLS`, `COPY`, `DEL`,
-`DIR`, `ECHO`, `EXIT`, `HELP`, `MKDIR`, `MOVE`, `PAUSE`, `REM`, `REN`, `RMDIR`,
-`SET`, `TIME`, `TYPE`, `VER` and `VOL`, plus `>` and `>>` redirection and a batch
-interpreter with `GOTO`, labels, `IF EXIST`, `CALL` and `ECHO OFF`.  It runs
-`AUTOEXEC.BAT` at startup and starts other programs through `CreateProcessW`.
+no C runtime and no borrowed source.  It implements `CD`, `CLS`, `COPY`, `DATE`,
+`DEL`, `DIR`, `ECHO`, `EXIT`, `HELP`, `MKDIR`, `MOVE`, `PAUSE`, `REM`, `REN`,
+`RMDIR`, `SET`, `TIME`, `TYPE`, `UPTIME`, `VER` and `VOL`, plus `>` and `>>`
+redirection, `%NAME%` and `%1` expansion, and a batch interpreter with `GOTO`,
+labels, `IF EXIST`, `CALL`, `SHIFT` and `ECHO OFF`.  It runs `AUTOEXEC.BAT` at
+startup and starts other programs through `CreateProcessW`.
 
 ## Status
 
@@ -124,11 +126,13 @@ Working today:
 * A PE32+ loader: sections, base relocations, import binding
 * A Win32 subsystem and `cmd.exe` running in ring 3 on both BIOS and UEFI
 * Programs starting other programs, with arguments and exit codes
+* An environment: `%NAME%` expansion, batch arguments and `SET`
+* File timestamps from the CMOS clock, shown by `DIR` and readable through
+  `GetSystemTime`
 
 Not yet:
 
 * Threads and scheduling; programs run to completion one at a time
-* Timestamps on files (there is no wall clock to stamp them with)
 * The native API beyond the handful of functions `kernel32` needs
 * Pipes, `NUL`, and input redirection
 

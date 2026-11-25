@@ -123,6 +123,19 @@ pub fn interrupts_disable() -> bool {
     flags & (1 << 9) != 0
 }
 
+/// Restore the interrupt flag to a state captured by [`interrupts_disable`].
+#[inline]
+pub fn interrupts_restore(was_enabled: bool) {
+    if was_enabled {
+        // SAFETY: `sti` in ring 0 is fine, and the caller is restoring a state
+        // it captured itself.
+        unsafe { asm!("sti", options(nostack, preserves_flags)) };
+    } else {
+        // SAFETY: as above.
+        unsafe { asm!("cli", options(nostack, preserves_flags)) };
+    }
+}
+
 /// Halt the CPU until the next interrupt arrives.
 ///
 /// Deliberately not `options(nomem)`: an interrupt handler may change any

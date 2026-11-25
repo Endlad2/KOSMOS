@@ -380,8 +380,21 @@ impl<D: BlockDevice> Fat32<D> {
         entry[8..11].copy_from_slice(&short[8..11]);
         entry[11] = attributes;
         entry[12] = 0; // reserved
-        // Timestamps are left at zero: KOSMOS has no wall clock, and a zeroed
-        // date is honest about that.
+        // Timestamps, from the real time clock when there is one.  A volume
+        // whose entries all read 1980-01-01 is a volume whose `DIR` is useless
+        // for telling a stale object file from a fresh one.
+        if let Some(now) = self.clock() {
+            let time = now.fat_time().to_le_bytes();
+            let date = now.fat_date().to_le_bytes();
+            // Creation time and date.
+            entry[14..16].copy_from_slice(&time);
+            entry[16..18].copy_from_slice(&date);
+            // Last access date.
+            entry[18..20].copy_from_slice(&date);
+            // Last write time and date.
+            entry[22..24].copy_from_slice(&time);
+            entry[24..26].copy_from_slice(&date);
+        }
         entry[20] = ((first_cluster >> 16) & 0xFF) as u8;
         entry[21] = ((first_cluster >> 24) & 0xFF) as u8;
         entry[26] = (first_cluster & 0xFF) as u8;
@@ -542,6 +555,11 @@ impl<D: BlockDevice> Fat32<D> {
                 None => return Err(FatError::NotFound),
             }
         }
+    }
+
+    /// The current date and time, when a clock has been installed.
+    fn clock(&self) -> Option<kosmos_rtc::DateTime> {
+        kosmos_rtc::Rtc::now()
     }
 
     /// Resolve a directory path to its cluster, treating the root specially.

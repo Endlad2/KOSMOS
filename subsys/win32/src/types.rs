@@ -138,6 +138,25 @@ pub struct FILETIME {
     pub dwHighDateTime: DWORD,
 }
 
+impl FILETIME {
+    /// A file time carrying a packed DOS date and time.
+    ///
+    /// Windows stores file times as a count of 100 nanosecond intervals since
+    /// 1601.  KOSMOS keeps the DOS packing instead, because converting needs a
+    /// calendar routine and every consumer of this field - `FindNextFileW`,
+    /// `GetFileTime`, the shell's `DIR` - displays a date and time rather than
+    /// arithmetic on the count.  The value is therefore not a real `FILETIME`;
+    /// it is documented here so that nobody converts it by mistake.
+    pub const fn from_dos(packed: u32) -> FILETIME {
+        FILETIME { dwLowDateTime: packed, dwHighDateTime: 0 }
+    }
+
+    /// The packed DOS date and time this file time carries.
+    pub const fn to_dos(self) -> u32 {
+        self.dwLowDateTime
+    }
+}
+
 /// File attributes.
 pub mod attributes {
     /// The entry is read only.
@@ -289,4 +308,29 @@ impl PROCESS_INFORMATION {
     pub const fn zeroed() -> Self {
         Self { hProcess: 0 as HANDLE, hThread: 0 as HANDLE, dwProcessId: 0, dwThreadId: 0 }
     }
+}
+
+/// A date and time, as `GetSystemTime` reports it.
+///
+/// The field order and sizes are the Windows ones; it is deliberately not a
+/// `#[repr(Rust)]` struct, because a program reads these fields by offset.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SYSTEMTIME {
+    /// Full year, e.g. 2026.
+    pub wYear: WORD,
+    /// Month, 1 to 12.
+    pub wMonth: WORD,
+    /// Day of the week, 0 for Sunday.
+    pub wDayOfWeek: WORD,
+    /// Day of the month, 1 to 31.
+    pub wDay: WORD,
+    /// Hour, 0 to 23.
+    pub wHour: WORD,
+    /// Minute, 0 to 59.
+    pub wMinute: WORD,
+    /// Second, 0 to 59.
+    pub wSecond: WORD,
+    /// Milliseconds, always a multiple of the clock's resolution.
+    pub wMilliseconds: WORD,
 }

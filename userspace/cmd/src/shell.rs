@@ -30,6 +30,7 @@ use alloc::vec::Vec;
 
 use crate::batch;
 use crate::console;
+use crate::env::Environment;
 use crate::files;
 
 /// The shell state.
@@ -42,6 +43,8 @@ pub struct Shell {
     start_directory: String,
     /// Whether commands are echoed as they run, which `ECHO OFF` turns off.
     echo: bool,
+    /// Environment variables and positional arguments.
+    environment: Environment,
 }
 
 /// What a command decided to do.
@@ -55,7 +58,8 @@ enum Outcome {
 impl Shell {
     /// Create a shell with the given starting directory.
     pub fn new(start_directory: String) -> Shell {
-        Shell { exit_code: 0, running: true, start_directory, echo: true }
+        let environment = Environment::standard(&start_directory);
+        Shell { exit_code: 0, running: true, start_directory, echo: true, environment }
     }
 
     /// Run the interactive loop until `EXIT` or end of input.
@@ -152,7 +156,10 @@ impl Shell {
             }
             return outcome;
         }
-        self.execute_plain(line)
+        // Expansion comes first: `%NAME%` may produce whitespace, quotes or a
+        // redirection operator, and Windows expands before it parses.
+        let expanded = self.environment.expand(line);
+        self.execute_plain(&expanded)
     }
 
     /// Run one command line without redirection.
@@ -239,16 +246,34 @@ impl Shell {
                 Outcome::Continue
             }
             "SET" => {
-                // Environment variables are not implemented yet, so `SET` with
-                // no arguments reports the ones that are fixed.
-                console::println(&alloc::format!(
-                    "PROMPT={}$G",
-                    console::current_directory()
-                ));
-                console::println("OS=KOSMOS");
+                self.command_set(arguments);
                 Outcome::Continue
             }
             "TIME" => {
+                // The wall clock, which is what `TIME` shows; the uptime is
+                // `UPTIME`'s job and mixing them would make both useless.
+                let now = console::now();
+                console::println(&alloc::format!(
+                    "The current time is: {:02}:{:02}:{:02}.{:02}",
+                    now.hour,
+                    now.minute,
+                    now.second,
+                    now.milliseconds / 10
+                ));
+                Outcome::Continue
+            }
+            "DATE" => {
+                let now = console::now();
+                console::println(&alloc::format!(
+                    "The current date is: {}/{}/{} {}",
+                    now.day,
+                    now.month,
+                    now.year,
+                    console::weekday_name(now.day_of_week)
+                ));
+                Outcome::Continue
+            }
+            "UPTIME" => {
                 let millis = console::uptime_millis();
                 console::println(&alloc::format!(
                     "Uptime: {}.{:03} seconds",
@@ -286,7 +311,7 @@ impl Shell {
                 // program.  This is where `AUTOEXEC.BAT` and a future
                 // `cmd /c foo.bat` both land.
                 if other.to_ascii_uppercase().ends_with(".BAT") {
-                    return self.run_batch(other);
+                    return self.run_batch_with_arguments(other, arguments);
                 }
                 // Not a built-in and not a batch file: it may be a program.
                 // `cmd.exe` searches the current directory first, which is what
@@ -333,21 +358,59 @@ impl Shell {
             if entry.name == "." || entry.name == ".." {
                 continue;
             }
+            // The classic layout: date, time, then either `<DIR>` or the size.
+            let stamp = format_timestamp(entry.timestamp);
             if entry.is_directory {
-                console::println(&alloc::format!("{:<12} <DIR>", entry.name));
+                console::println(&alloc::format!("{stamp} {:<12} <DIR>", entry.name));
                 directories += 1;
             } else {
-                console::println(&alloc::format!("{:<12} {:>12}", entry.name, entry.size));
+                console::println(&alloc::format!(
+                    "{stamp} {:<12} {:>12}",
+                    entry.name, entry.size
+                ));
                 file_count += 1;
                 total_bytes += entry.size;
             }
         }
 
         console::println("");
-        console::println(&alloc::format!(
-            "  {file_count} File(s) {total_bytes} bytes"
-        ));
+        console::println(&alloc::format!("  {file_count} File(s) {total_bytes} bytes"));
         console::println(&alloc::format!("  {directories} Dir(s)"));
+    }
+
+    /// `SET`: read, change or list the environment.
+    ///
+    /// With no arguments it lists everything; with `NAME=value` it sets a
+    /// variable; with a bare `NAME` it prints that one.  `SET NAME=` removes it,
+    /// which is the documented way to unset a variable.
+    fn command_set(&mut self, arguments: &[String]) {
+        if arguments.is_empty() {
+            for entry in self.environment.list() {
+                console::println(&entry);
+            }
+            return;
+        }
+        // Everything after `SET` is one argument because the tokenizer keeps
+        // `NAME=value` together only when it has no spaces; rejoin in case.
+        let joined = arguments.join(" ");
+        match joined.split_once('=') {
+            Some((name, value)) => {
+                let name = name.trim();
+                if value.is_empty() {
+                    self.environment.remove(name);
+                } else {
+                    self.environment.set(name, value);
+                }
+            }
+            None => {
+                // Print just this one, or complain.
+                let name = joined.trim();
+                match self.environment.get(name) {
+                    Some(value) => console::println(&alloc::format!("{name}={value}")),
+                    None => console::println(&alloc::format!("Environment variable {name} not defined")),
+                }
+            }
+        }
     }
 
     /// `COPY`: copy a file.
@@ -487,6 +550,11 @@ impl Shell {
 
     /// Run a batch file named on the command line.
     fn run_batch(&mut self, path: &str) -> Outcome {
+        self.run_batch_with_arguments(path, &[])
+    }
+
+    /// Run a batch file with arguments.
+    fn run_batch_with_arguments(&mut self, path: &str, arguments: &[String]) -> Outcome {
         let echo = self.echo;
         let mut execute = |command: &str| -> Option<i32> {
             match self.execute(command) {
@@ -494,7 +562,7 @@ impl Shell {
                 Outcome::Exit(code) => Some(code),
             }
         };
-        match batch::run(path, echo, &mut execute) {
+        match batch::run_with_arguments(path, echo, arguments, &mut execute) {
             Some(batch::Outcome::Done { exit_code, echo }) => {
                 self.echo = echo;
                 match exit_code {
@@ -543,7 +611,11 @@ impl Shell {
                 } else {
                     String::from(path)
                 };
-                if !console::set_current_directory(&path) {
+                if console::set_current_directory(&path) {
+                    // `%CD%` follows the shell, so a batch file can use it.
+                    let now = console::current_directory();
+                    self.environment.set("CD", &now);
+                } else {
                     console::println("The system cannot find the path specified.");
                 }
             }
@@ -598,12 +670,14 @@ impl Shell {
         console::println("  EXIT [code]    Quits the command interpreter.");
         console::println("  HELP           Displays this list.");
         console::println("  REM [text]     Records a comment in a script.");
-        console::println("  TIME           Displays how long the system has been up.");
+        console::println("  DATE           Displays the current date.");
+        console::println("  TIME           Displays the current time.");
+        console::println("  UPTIME         Displays how long the system has been running.");
         console::println("  TYPE file      Displays the contents of a text file.");
         console::println("  VOL            Displays the disk volume label and serial number.");
         console::println("  PAUSE          Suspends processing of a batch file.");
         console::println("  CALL file      Runs another batch file and returns.");
-        console::println("  SET            Displays the current environment variables.");
+        console::println("  SET [name=value] Displays or changes the environment.");
         console::println("  VER            Displays the operating system version.");
     }
 }
@@ -720,4 +794,26 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().flat_map(|c| c.to_lowercase()).collect();
     let name: Vec<char> = name.chars().flat_map(|c| c.to_lowercase()).collect();
     matches(&pattern, &name)
+}
+
+/// Format a packed DOS date and time the way `DIR` shows it.
+///
+/// The layout is `dd/mm/yyyy  hh:mm`, which is the one every `cmd.exe` prints.
+/// A zero timestamp - an entry created before there was a clock - is shown as
+/// dashes rather than as 1980, because a made up date is worse than an obvious
+/// absence.
+fn format_timestamp(packed: u32) -> String {
+    if packed == 0 {
+        return String::from("                   ");
+    }
+    let date = (packed >> 16) as u16;
+    let time = packed as u16;
+
+    let year = 1980 + (date >> 9);
+    let month = (date >> 5) & 0x0F;
+    let day = date & 0x1F;
+    let hour = time >> 11;
+    let minute = (time >> 5) & 0x3F;
+
+    alloc::format!("{day:02}/{month:02}/{year:04}  {hour:02}:{minute:02}")
 }

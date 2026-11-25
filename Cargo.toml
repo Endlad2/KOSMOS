@@ -17,6 +17,7 @@ default-members = [
     "lib/kosmos-font",
     "lib/kosmos-port-io",
     "lib/kosmos-serial",
+    "lib/kosmos-rtc",
     "lib/kosmos-ata",
     "lib/kosmos-block",
     "lib/kosmos-fat",
@@ -39,6 +40,7 @@ members = [
     "lib/kosmos-font",
     "lib/kosmos-port-io",
     "lib/kosmos-serial",
+    "lib/kosmos-rtc",
     "boot/bootloader",
     "boot/bootloader/amd64",
     "boot/bootloader/amd64/bios",
@@ -62,6 +64,7 @@ kosmos-fat = { path = "lib/kosmos-fat" }
 kosmos-pe = { path = "lib/kosmos-pe" }
 kosmos-win32 = { path = "subsys/win32" }
 kosmos-serial = { path = "lib/kosmos-serial" }
+kosmos-rtc = { path = "lib/kosmos-rtc" }
 
 [profile.dev]
 panic = "abort"

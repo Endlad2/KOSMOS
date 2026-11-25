@@ -112,11 +112,23 @@ pub struct DirEntry {
     pub name: [u8; MAX_NAME],
     /// Length of the name in bytes, not counting the NUL.
     pub name_len: usize,
+    /// Date the entry was last written, packed as FAT stores it.
+    pub date: u16,
+    /// Time the entry was last written, packed as FAT stores it.
+    pub time: u16,
 }
 
 impl DirEntry {
     const fn empty() -> Self {
-        Self { cluster: 0, size: 0, attributes: 0, name: [0; MAX_NAME], name_len: 0 }
+        Self {
+            cluster: 0,
+            size: 0,
+            attributes: 0,
+            name: [0; MAX_NAME],
+            name_len: 0,
+            date: 0,
+            time: 0,
+        }
     }
 
     /// The entry's name as a string slice.
@@ -400,6 +412,8 @@ impl<D: BlockDevice> Fat32<D> {
                 attributes: ATTR_DIRECTORY,
                 name: [0; MAX_NAME],
                 name_len: 0,
+                date: 0,
+                time: 0,
             });
         }
         Ok(found)
@@ -647,6 +661,8 @@ fn parse_entry(entry: &[u8]) -> DirEntry {
     let low = u16::from_le_bytes([entry[26], entry[27]]) as u32;
     let cluster = (high << 16) | low;
     let size = u32::from_le_bytes([entry[28], entry[29], entry[30], entry[31]]);
+    let time = u16::from_le_bytes([entry[22], entry[23]]);
+    let date = u16::from_le_bytes([entry[24], entry[25]]);
 
     let mut name = [0u8; MAX_NAME];
     let mut len = 0usize;
@@ -668,5 +684,5 @@ fn parse_entry(entry: &[u8]) -> DirEntry {
     }
     name[len] = 0;
 
-    DirEntry { cluster, size, attributes, name, name_len: len }
+    DirEntry { cluster, size, attributes, name, name_len: len, date, time }
 }

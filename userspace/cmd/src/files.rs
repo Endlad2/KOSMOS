@@ -18,6 +18,8 @@ pub struct Entry {
     pub name: String,
     pub size: u64,
     pub is_directory: bool,
+    /// Last write time, as the packed DOS date and time Windows reports.
+    pub timestamp: u32,
 }
 
 /// List a directory, or return `None` when it cannot be opened.
@@ -47,6 +49,7 @@ pub fn list(path: &str) -> Option<Vec<Entry>> {
             name: data.name_string(),
             size: data.size(),
             is_directory: data.is_directory(),
+            timestamp: data.write_time(),
         });
         let mut next = Win32FindData::zeroed();
         // SAFETY: the handle is valid and `next` is a valid out parameter.

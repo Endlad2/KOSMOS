@@ -787,12 +787,14 @@ pub extern "win64" fn FindFirstFileW(pattern: LPCWSTR, data: *mut WIN32_FIND_DAT
     // depend on seeing them.
     let mut matches: Vec<FileInfo> = Vec::new();
     matches.push(FileInfo {
+        timestamp: 0,
         name: String::from("."),
         size: 0,
         is_directory: true,
         read_only: false,
     });
     matches.push(FileInfo {
+        timestamp: 0,
         name: String::from(".."),
         size: 0,
         is_directory: true,
@@ -852,6 +854,12 @@ pub extern "win64" fn FindNextFileW(handle: HANDLE, data: *mut WIN32_FIND_DATAW)
     };
     output.nFileSizeLow = (entry.size & 0xFFFF_FFFF) as DWORD;
     output.nFileSizeHigh = (entry.size >> 32) as DWORD;
+    // The three FILETIME fields carry a packed DOS date and time here rather
+    // than a 100 nanosecond count since 1601: converting needs a calendar
+    // routine and would lose nothing that `DIR` displays.
+    output.ftCreationTime = FILETIME::from_dos(entry.timestamp);
+    output.ftLastAccessTime = FILETIME::from_dos(entry.timestamp);
+    output.ftLastWriteTime = FILETIME::from_dos(entry.timestamp);
     string_to_wide(&entry.name, output.cFileName.as_mut_ptr(), output.cFileName.len());
     TRUE
 }
@@ -1049,6 +1057,40 @@ pub extern "win64" fn SetLastError(code: DWORD) {
 #[no_mangle]
 pub extern "win64" fn Sleep(millis: DWORD) {
     with_host(|host| host.sleep_millis(millis as u64));
+}
+
+/// `GetSystemTime`.
+///
+/// Reports UTC, which is what the real function does.  KOSMOS has no time zone
+/// database and the clock chip reports local time, so the two agree only on a
+/// machine set to UTC - a limitation worth stating rather than hiding.
+#[no_mangle]
+pub extern "win64" fn GetSystemTime(time: *mut SYSTEMTIME) {
+    if time.is_null() {
+        return;
+    }
+    let now = with_host(|host| host.system_time());
+    // SAFETY: the caller supplied a structure to fill in.
+    let time = unsafe { &mut *time };
+    *time = SYSTEMTIME::default();
+    if let Some(now) = now {
+        time.wYear = now.year;
+        time.wMonth = u16::from(now.month);
+        time.wDayOfWeek = u16::from(now.weekday());
+        time.wDay = u16::from(now.day);
+        time.wHour = u16::from(now.hour);
+        time.wMinute = u16::from(now.minute);
+        time.wSecond = u16::from(now.second);
+    }
+}
+
+/// `GetLocalTime`.
+///
+/// The same reading as `GetSystemTime`: the clock chip on a PC reports local
+/// time, so treating it as UTC would be the wrong lie to tell.
+#[no_mangle]
+pub extern "win64" fn GetLocalTime(time: *mut SYSTEMTIME) {
+    GetSystemTime(time);
 }
 
 /// `GetTickCount`.

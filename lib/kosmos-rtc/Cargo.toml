@@ -1,0 +1,9 @@
+[package]
+name = "kosmos-rtc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The PC real time clock: the CMOS chip, and FAT date and time packing"
+
+[dependencies]
+kosmos-port-io.workspace = true

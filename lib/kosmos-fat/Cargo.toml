@@ -7,3 +7,4 @@ description = "Read only FAT32 driver"
 
 [dependencies]
 kosmos-block.workspace = true
+kosmos-rtc.workspace = true

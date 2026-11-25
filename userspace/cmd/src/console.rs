@@ -79,6 +79,7 @@ extern "win64" {
 
     pub fn GetLastError() -> Dword;
     pub fn GetTickCount() -> Dword;
+    pub fn GetLocalTime(time: *mut SystemTime);
     pub fn Sleep(millis: Dword);
 
     pub fn FillConsoleOutputCharacterW(
@@ -172,6 +173,13 @@ impl Win32FindData {
     /// The entry's name as UTF-8.
     pub fn name_string(&self) -> String {
         wide_to_string(&self.name)
+    }
+
+    /// The entry's last write time, packed as DOS stores it.
+    pub fn write_time(&self) -> u32 {
+        // The three `FILETIME` fields carry the packed date and time; see the
+        // note on `FILETIME::from_dos` in the Win32 subsystem.
+        self.write_low
     }
 
     /// The entry's size in bytes.
@@ -578,3 +586,31 @@ pub fn rename(from: &str, to: &str) -> bool {
     unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) != 0 }
 }
 
+
+/// `SYSTEMTIME`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SystemTime {
+    pub year: u16,
+    pub month: u16,
+    pub day_of_week: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+    pub milliseconds: u16,
+}
+
+/// The current local date and time.
+pub fn now() -> SystemTime {
+    let mut time = SystemTime::default();
+    // SAFETY: `time` is a valid out parameter.
+    unsafe { GetLocalTime(&mut time) };
+    time
+}
+
+/// Day of the week name, three letters.
+pub fn weekday_name(day_of_week: u16) -> &'static str {
+    const NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    NAMES[(day_of_week as usize) % 7]
+}

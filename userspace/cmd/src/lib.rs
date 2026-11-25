@@ -26,6 +26,7 @@ extern crate alloc;
 
 pub mod batch;
 pub mod console;
+pub mod env;
 pub mod files;
 pub mod shell;
 

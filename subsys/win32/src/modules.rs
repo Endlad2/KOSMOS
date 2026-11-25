@@ -48,6 +48,8 @@ static KERNEL32: &[Export] = &[
     export!("SetLastError", crate::kernel32::SetLastError),
     export!("Sleep", crate::kernel32::Sleep),
     export!("GetTickCount", crate::kernel32::GetTickCount),
+    export!("GetSystemTime", crate::kernel32::GetSystemTime),
+    export!("GetLocalTime", crate::kernel32::GetLocalTime),
     export!("GetModuleFileNameW", crate::kernel32::GetModuleFileNameW),
     export!("OutputDebugStringW", crate::kernel32::OutputDebugStringW),
     // Strings.

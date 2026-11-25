@@ -175,6 +175,10 @@ impl Host for KernelHost {
             entries
                 .into_iter()
                 .map(|entry| FileInfo {
+                    // FAT stores the date and time in two 16 bit fields; the
+                    // Win32 structure wants them in one 32 bit value with the
+                    // date in the high half.
+                    timestamp: (u32::from(entry.date) << 16) | u32::from(entry.time),
                     name: String::from(entry.name()),
                     size: u64::from(entry.size),
                     is_directory: entry.is_dir(),
@@ -263,6 +267,10 @@ impl Host for KernelHost {
 
     fn rename(&mut self, from: &str, to: &str) -> bool {
         fs::rename(&self.resolve(from), &self.resolve(to)).is_some()
+    }
+
+    fn system_time(&mut self) -> Option<kosmos_rtc::DateTime> {
+        kosmos_rtc::Rtc::now()
     }
 
     fn map_user_memory(&mut self, size: usize) -> Option<u64> {
