@@ -1,0 +1,15 @@
+[package]
+name = "kosmos-bootloader-amd64"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "KOSMOS x86_64 boot loader platform crate"
+
+[dependencies]
+kosmos-bootloader-amd64-bios = { path = "bios", optional = true }
+kosmos-bootloader-amd64-uefi = { path = "uefi", optional = true }
+
+[features]
+default = []
+bios = ["dep:kosmos-bootloader-amd64-bios"]
+uefi = ["dep:kosmos-bootloader-amd64-uefi"]

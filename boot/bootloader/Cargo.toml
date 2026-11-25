@@ -1,0 +1,36 @@
+[package]
+name = "kosmos-bootloader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "KOSMOS boot loader: architecture dispatch + platform independent boot logic"
+
+[dependencies]
+kosmos-bootinfo.workspace = true
+kosmos-log.workspace = true
+kosmos-bootloader-amd64 = { path = "amd64", default-features = false }
+# The UEFI entry point needs the `#[entry]` macro and the `Status` type, so the
+# dispatcher depends on uefi-rs itself when (and only when) it builds the UEFI
+# binary.
+uefi = { version = "0.33", default-features = false, optional = true }
+
+[features]
+default = []
+# Select the firmware we are being loaded by.  Exactly one must be enabled,
+# the build tool does that for us (see kosmos_build.py).
+bios = ["kosmos-bootloader-amd64/bios"]
+uefi = ["dep:uefi", "kosmos-bootloader-amd64/uefi"]
+
+[[bin]]
+name = "kosmos-boot-bios"
+path = "src/bin/bios.rs"
+required-features = ["bios"]
+test = false
+bench = false
+
+[[bin]]
+name = "kosmos-boot-uefi"
+path = "src/bin/uefi.rs"
+required-features = ["uefi"]
+test = false
+bench = false

@@ -1,0 +1,12 @@
+[package]
+name = "kosmos-kernel-amd64"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "KOSMOS x86_64 kernel platform crate"
+
+[dependencies]
+kosmos-bootinfo.workspace = true
+kosmos-log.workspace = true
+kosmos-port-io = { path = "../../lib/kosmos-port-io" }
+kosmos-font = { path = "../../lib/kosmos-font" }

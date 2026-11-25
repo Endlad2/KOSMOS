@@ -1,0 +1,44 @@
+# KOSMOS workspace
+#
+# Everything in this repository is a crate.  A crate may be:
+#   * a library  (lib/*)              - reusable, pulled in by whoever needs it
+#   * a binary   (boot/*, kernel/*)   - target specific artifacts
+#
+# Target specific artifacts are built by ./kosmos_build.py with an explicit
+# --target; a plain `cargo build` at the root only builds the host-side crates.
+
+[workspace]
+resolver = "2"
+members = [
+    "lib/bootinfo",
+    "lib/kosmos-log",
+    "lib/kosmos-font",
+    "lib/kosmos-port-io",
+    "lib/kosmos-serial",
+    "boot/bootloader",
+    "boot/bootloader/amd64",
+    "boot/bootloader/amd64/bios",
+    "boot/bootloader/amd64/uefi",
+    "kernel",
+    "kernel/amd64",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+kosmos-bootinfo = { path = "lib/bootinfo" }
+kosmos-log = { path = "lib/kosmos-log" }
+kosmos-port-io = { path = "lib/kosmos-port-io" }
+kosmos-serial = { path = "lib/kosmos-serial" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = true
+overflow-checks = true

@@ -1,0 +1,13 @@
+[package]
+name = "kosmos-bootloader-amd64-uefi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "KOSMOS UEFI boot loader (uefi-rs)"
+
+[dependencies]
+kosmos-bootinfo.workspace = true
+kosmos-log.workspace = true
+kosmos-serial = { path = "../../../../lib/kosmos-serial" }
+kosmos-port-io = { path = "../../../../lib/kosmos-port-io" }
+uefi = { version = "0.33", default-features = false }

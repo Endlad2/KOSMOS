@@ -1,0 +1,14 @@
+# Workspace wide Cargo configuration.
+#
+# Only settings that apply to every crate live here; anything specific to one
+# crate (linker scripts, for instance) is emitted by that crate's `build.rs`.
+
+[build]
+# A plain `cargo build` at the root builds the host side crates only.
+# Cross builds are driven by ./kosmos_build.py, which passes --target itself.
+
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static"]
+
+[target.x86_64-unknown-uefi]
+rustflags = ["-C", "relocation-model=static"]

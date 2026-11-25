@@ -1,0 +1,8 @@
+[package]
+name = "kosmos-port-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "x86 port I/O primitives (in/out, rep insw/outsw)"
+
+[dependencies]

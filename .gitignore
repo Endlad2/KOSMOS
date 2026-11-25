@@ -1,0 +1,7 @@
+# Build output.  Everything here is produced by ./kosmos_build.py.
+/build/
+
+# Editor and OS noise.
+*.swp
+*~
+.DS_Store

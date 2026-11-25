@@ -1,0 +1,41 @@
+KOSMOS
+Copyright 2026 KOSMOS contributors
+
+This product is licensed under the Apache License, Version 2.0.
+
+--------------------------------------------------------------------------
+Third party components
+--------------------------------------------------------------------------
+
+1. Console bitmap font
+   lib/kosmos-font/src/lib.rs embeds the "classic" 5x7 fixed space bitmap
+   font from the Adafruit GFX Library.
+
+       https://github.com/adafruit/Adafruit-GFX-Library
+       Copyright (c) 2012 Adafruit Industries
+       BSD licence
+
+   Only the raw glyph bytes are used; the crate around them is original
+   KOSMOS code.
+
+2. uefi-rs
+   The UEFI boot loader links the `uefi` crate.
+
+       https://github.com/rust-osdev/uefi-rs
+       MIT OR Apache-2.0
+
+3. flat assembler (fasm)
+   Used at build time to assemble the BIOS stage 1 and stage 2.  Not
+   distributed with KOSMOS.
+
+       https://flatassembler.net
+       BSD 2-clause
+
+--------------------------------------------------------------------------
+Clean room statement
+--------------------------------------------------------------------------
+
+KOSMOS is an independent implementation.  No source code from ReactOS,
+Windows, or any other operating system has been copied into this
+repository.  Behaviour is derived from public documentation and from the
+observable behaviour of the systems KOSMOS is meant to interoperate with.

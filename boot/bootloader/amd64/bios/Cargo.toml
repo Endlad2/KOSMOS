@@ -1,0 +1,12 @@
+[package]
+name = "kosmos-bootloader-amd64-bios"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "KOSMOS legacy BIOS boot loader (fasm stage1/stage2 + Rust long mode loader)"
+
+[dependencies]
+kosmos-bootinfo.workspace = true
+kosmos-log.workspace = true
+kosmos-port-io.workspace = true
+kosmos-serial.workspace = true

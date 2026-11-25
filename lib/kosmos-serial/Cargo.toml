@@ -1,0 +1,10 @@
+[package]
+name = "kosmos-serial"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "16550 UART driver, usable from boot loaders and the kernel"
+
+[dependencies]
+kosmos-log.workspace = true
+kosmos-port-io = { path = "../kosmos-port-io" }

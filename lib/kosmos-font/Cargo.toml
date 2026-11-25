@@ -1,0 +1,8 @@
+[package]
+name = "kosmos-font"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Console bitmap font used by the KOSMOS framebuffer console"
+
+[dependencies]

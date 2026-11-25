@@ -1,0 +1,25 @@
+[package]
+name = "kosmos-kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "KOSMOS kernel: architecture dispatch + portable core"
+
+[dependencies]
+kosmos-bootinfo.workspace = true
+kosmos-log.workspace = true
+kosmos-serial = { path = "../lib/kosmos-serial" }
+kosmos-port-io = { path = "../lib/kosmos-port-io" }
+kosmos-kernel-amd64 = { path = "amd64" }
+
+[features]
+# Enabled by kosmos_build.py: the kernel binary only makes sense for a
+# bare metal target, so a host `cargo build` skips it.
+kernel-bin = []
+
+[[bin]]
+name = "kosmos-kernel"
+path = "src/main.rs"
+required-features = ["kernel-bin"]
+test = false
+bench = false

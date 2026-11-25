@@ -1,0 +1,91 @@
+# KOSMOS
+
+An operating system written from scratch in Rust, with a Windows compatible
+personality.
+
+KOSMOS is a clean room design: no legacy C code, no copied source, no
+"works because it was always done that way".  It targets the same problem
+ReactOS does - running real Win32 software - but with an architecture built for
+reading, changing and porting rather than for backwards compatibility.
+
+## Design
+
+Everything is a crate.  There is no build system beyond Cargo plus one Python
+driver, and no crate drags in a pile of C sources, generated scripts or
+vendored blobs.  Code shared by two components is its own crate under `lib/`.
+
+```
+KOSMOS/
+  lib/                        reusable crates, no binaries
+    bootinfo/                 the boot protocol: the only loader <-> kernel contract
+    kosmos-log/               logging with a pluggable sink
+    kosmos-font/              console bitmap font
+    kosmos-port-io/           x86 port I/O primitives
+    kosmos-serial/            16550 UART driver
+  boot/bootloader/            boot loader: architecture dispatch + shared logic
+    amd64/                    x86_64 platform crate
+      bios/                   legacy BIOS: fasm stage 1/2 + Rust long mode loader
+      uefi/                   UEFI: uefi-rs application
+  kernel/                     kernel: architecture dispatch + portable core
+    amd64/                    x86_64 platform crate (cpu, framebuffer console)
+  kosmos_build.py             the build tool
+```
+
+### Platform crates
+
+When a component has to be implemented per architecture, the component crate
+contains one crate per platform - `amd64`, and later `aarch64` and friends.
+Those platform crates all expose the same functions with the same signatures;
+only the implementations differ.  The `lib.rs` of the component starts by
+selecting the right one for the target, and everything after that line is
+portable.
+
+```rust
+#[cfg(target_arch = "x86_64")]
+pub use kosmos_kernel_amd64 as arch;
+```
+
+### Firmware
+
+Both boot paths are first class:
+
+* **BIOS**: `stage1.asm` (512 bytes) loads `stage2.asm` (32 KiB of fasm) plus a
+  flat Rust stage 2.  The assembly half collects the E820 map, picks a VBE
+  mode, finds the ACPI RSDP and enters long mode; the Rust half drives the ATA
+  controller itself, loads the kernel and builds the boot information.
+* **UEFI**: a normal `BOOTX64.EFI` built with `uefi-rs`, using the graphics
+  output protocol for the framebuffer and `SimpleFileSystem` for the kernel
+  image.
+
+Both produce the same `kosmos_bootinfo::BootInfo`, so the kernel cannot tell
+them apart.
+
+## Building
+
+```sh
+./kosmos_build.py doctor        # check the toolchain
+./kosmos_build.py build bios    # -> build/kosmos-bios.img
+./kosmos_build.py build uefi    # -> build/kosmos-uefi.img
+./kosmos_build.py run bios      # boot it in QEMU
+./kosmos_build.py run uefi      # ... over UEFI
+```
+
+Requirements: a Rust toolchain with the `x86_64-unknown-none` and
+`x86_64-unknown-uefi` targets, `fasm`, `objcopy`, `mkfs.vfat`, `mtools`, QEMU
+and the OVMF firmware.  `doctor` tells you what is missing.
+
+## Status
+
+Working today:
+
+* BIOS boot from a raw disk image, ATA PIO loading, E820 and VBE
+* UEFI boot from a FAT32 ESP, GOP framebuffer, ACPI discovery
+* 64 bit kernel with its own GDT/TSS, IDT with exception reporting, PIC, PIT
+* Serial console and a linear framebuffer text console sharing one log sink
+* Physical memory map handover
+
+See `docs/` for the architecture notes.
+
+## Licence
+
+Apache License 2.0.  See `LICENSE` and `NOTICE`.
