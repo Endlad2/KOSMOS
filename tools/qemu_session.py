@@ -189,8 +189,20 @@ class Session:
         return False
 
     def screenshot(self, path):
-        self.send(f"screendump {path}")
+        """Write a screenshot, given as a path the monitor can parse.
+
+        The QEMU monitor splits its command line on whitespace and has no
+        quoting, so a path containing a space silently produces a screenshot
+        somewhere unexpected.  This project lives under a directory whose name
+        has a space in it, so the dump is always written to a fixed relative
+        name and moved into place afterwards.
+        """
+        staging = "build/shot.ppm"
+        self.send(f"screendump {staging}")
         time.sleep(1.5)
+        if not os.path.exists(staging):
+            return False
+        os.replace(staging, path)
         return os.path.exists(path)
 
     def close(self):
