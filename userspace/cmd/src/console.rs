@@ -96,6 +96,8 @@ extern "win64" {
         info: *mut ConsoleScreenBufferInfo,
     ) -> i32;
 
+    pub fn GetLogicalDrives() -> Dword;
+
     pub fn GetProcessHeap() -> Handle;
     pub fn HeapAlloc(heap: Handle, flags: Dword, bytes: usize) -> *mut u8;
     pub fn HeapFree(heap: Handle, flags: Dword, block: *mut u8) -> i32;
@@ -372,4 +374,22 @@ pub fn clear_screen() {
         FillConsoleOutputCharacterW(handle, b' ' as u16, cells, 0, &mut written);
         SetConsoleCursorPosition(handle, 0);
     }
+}
+
+/// The drive letters that exist, as `(letter, "X:")` pairs.
+///
+/// `GetLogicalDrives` returns a bit mask: bit 0 is `A:`, bit 1 is `B:`, and so
+/// on.  That is the documented way to ask, and it means the shell learns about a
+/// new volume without being told about it.
+pub fn drives() -> alloc::vec::Vec<(char, alloc::string::String)> {
+    let mut drives = alloc::vec::Vec::new();
+    // SAFETY: no arguments, no pointers.
+    let mask = unsafe { GetLogicalDrives() };
+    for bit in 0..26u32 {
+        if mask & (1 << bit) != 0 {
+            let letter = (b'A' + bit as u8) as char;
+            drives.push((letter, alloc::format!("{letter}:")));
+        }
+    }
+    drives
 }

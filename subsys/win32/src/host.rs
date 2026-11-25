@@ -53,6 +53,15 @@ pub trait Host {
     /// Change the current working directory.
     fn set_current_directory(&mut self, path: &str) -> bool;
 
+    /// Turn a path a program supplied into an absolute one.
+    ///
+    /// The host owns the current directory and is the only part of the system
+    /// that knows whether `D:` names a volume, so the decision belongs here
+    /// rather than in the API layer.  A relative path is resolved against the
+    /// current directory; an absolute one - `\X`, `C:\X`, `C:` - is passed
+    /// through with its separators normalised.
+    fn resolve_path(&self, path: &str) -> String;
+
     /// The command line this process was started with.
     fn command_line(&self) -> String;
 
@@ -75,6 +84,12 @@ pub trait Host {
 
     /// Size of the console in cells, or `None` when it is a stream.
     fn console_size(&mut self) -> Option<(usize, usize)>;
+
+    /// The mounted volumes, as `(letter, name)` pairs such as `('C', "C:")`.
+    ///
+    /// A shell lists them for `dir` of the file system root, and a program
+    /// enumerates them to find out where it can store things.
+    fn volumes(&mut self) -> Vec<(char, String)>;
 
     /// Map `size` bytes of zeroed memory into the calling process and return its
     /// address.

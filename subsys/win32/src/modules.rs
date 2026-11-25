@@ -37,6 +37,7 @@ static KERNEL32: &[Export] = &[
     export!("GetCommandLineW", crate::kernel32::GetCommandLineW),
     export!("GetCommandLineA", crate::kernel32::GetCommandLineA),
     export!("ExitProcess", crate::kernel32::ExitProcess),
+    export!("GetLogicalDrives", crate::kernel32::GetLogicalDrives),
     export!("GetLastError", crate::kernel32::GetLastError),
     export!("SetLastError", crate::kernel32::SetLastError),
     export!("Sleep", crate::kernel32::Sleep),

@@ -20,10 +20,15 @@
 //!
 //! Commands are case insensitive, arguments are split on whitespace, and a line
 //! that starts with `REM` or `::` is a comment.
+//!
+//! A name that is not a built-in is treated as a batch file when it ends in
+//! `.BAT`, and as a program otherwise.  That ordering is what makes
+//! `AUTOEXEC.BAT` work at startup.
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use crate::batch;
 use crate::console;
 use crate::files;
 
@@ -35,6 +40,8 @@ pub struct Shell {
     running: bool,
     /// Directory the shell started in, for the banner.
     start_directory: String,
+    /// Whether commands are echoed as they run, which `ECHO OFF` turns off.
+    echo: bool,
 }
 
 /// What a command decided to do.
@@ -48,12 +55,13 @@ enum Outcome {
 impl Shell {
     /// Create a shell with the given starting directory.
     pub fn new(start_directory: String) -> Shell {
-        Shell { exit_code: 0, running: true, start_directory }
+        Shell { exit_code: 0, running: true, start_directory, echo: true }
     }
 
     /// Run the interactive loop until `EXIT` or end of input.
     pub fn run(&mut self) -> i32 {
         self.banner();
+        self.run_startup_batch();
 
         while self.running {
             self.print_prompt();
@@ -82,10 +90,37 @@ impl Shell {
         console::println("");
     }
 
+    /// Run `AUTOEXEC.BAT` from the current directory, if it is there.
+    ///
+    /// This is how a system is configured without being recompiled, and it is
+    /// the first thing the real `cmd.exe` looks for too.
+    fn run_startup_batch(&mut self) {
+        if !files::exists("AUTOEXEC.BAT") {
+            return;
+        }
+        let echo = self.echo;
+        let mut execute = |command: &str| -> Option<i32> {
+            match self.execute(command) {
+                Outcome::Continue => None,
+                Outcome::Exit(code) => Some(code),
+            }
+        };
+        if let Some(batch::Outcome::Done { exit_code, echo }) =
+            batch::run("AUTOEXEC.BAT", echo, &mut execute)
+        {
+            self.echo = echo;
+            if let Some(code) = exit_code {
+                self.exit_code = code;
+            }
+        }
+    }
+
     /// Print the prompt: the current directory followed by `>`.
+    ///
+    /// The classic `cmd.exe` prompt is the whole path; showing it makes it
+    /// obvious which volume and directory a command will act on.
     fn print_prompt(&self) {
-        let directory = console::current_directory();
-        console::print(&directory);
+        console::print(&console::current_directory());
         console::print(">");
     }
 
@@ -132,6 +167,14 @@ impl Shell {
                 self.command_cls();
                 Outcome::Continue
             }
+            "ECHO" if arguments.first().map(|text| text.eq_ignore_ascii_case("OFF")).unwrap_or(false) => {
+                self.echo = false;
+                Outcome::Continue
+            }
+            "ECHO" if arguments.first().map(|text| text.eq_ignore_ascii_case("ON")).unwrap_or(false) => {
+                self.echo = true;
+                Outcome::Continue
+            }
             "HELP" | "?" => {
                 self.command_help();
                 Outcome::Continue
@@ -147,6 +190,28 @@ impl Shell {
                 console::println("KOSMOS [Version 0.1.0]");
                 Outcome::Continue
             }
+            "VOL" => {
+                console::println(&alloc::format!(
+                    " Volume in drive {} is KOSMOS",
+                    console::current_directory().chars().next().unwrap_or('C')
+                ));
+                Outcome::Continue
+            }
+            "PAUSE" => {
+                console::print("Press any key to continue . . .");
+                let _ = console::read_line();
+                Outcome::Continue
+            }
+            "SET" => {
+                // Environment variables are not implemented yet, so `SET` with
+                // no arguments reports the ones that are fixed.
+                console::println(&alloc::format!(
+                    "PROMPT={}$G",
+                    console::current_directory()
+                ));
+                console::println("OS=KOSMOS");
+                Outcome::Continue
+            }
             "TIME" => {
                 let millis = console::uptime_millis();
                 console::println(&alloc::format!(
@@ -157,6 +222,12 @@ impl Shell {
                 Outcome::Continue
             }
             other => {
+                // Not a built-in: a batch file if it says so, otherwise a
+                // program.  This is where `AUTOEXEC.BAT` and a future
+                // `cmd /c foo.bat` both land.
+                if other.to_ascii_uppercase().ends_with(".BAT") {
+                    return self.run_batch(other);
+                }
                 console::println(&alloc::format!(
                     "'{other}' is not recognized as an internal or external command,"
                 ));
@@ -169,6 +240,13 @@ impl Shell {
     /// `DIR`: list a directory.
     fn command_dir(&mut self, path: &str) {
         let target = if path == "." { console::current_directory() } else { path.to_string() };
+
+        // `DIR \` at the file system root lists the drives, the way Windows
+        // does: there is no directory object above them.
+        if target == "\\" || target == "/" {
+            self.list_drives();
+            return;
+        }
 
         let Some(entries) = files::list(&target) else {
             console::println("File Not Found");
@@ -203,6 +281,42 @@ impl Shell {
         console::println(&alloc::format!("  {directories} Dir(s)"));
     }
 
+    /// Run a batch file named on the command line.
+    fn run_batch(&mut self, path: &str) -> Outcome {
+        let echo = self.echo;
+        let mut execute = |command: &str| -> Option<i32> {
+            match self.execute(command) {
+                Outcome::Continue => None,
+                Outcome::Exit(code) => Some(code),
+            }
+        };
+        match batch::run(path, echo, &mut execute) {
+            Some(batch::Outcome::Done { exit_code, echo }) => {
+                self.echo = echo;
+                match exit_code {
+                    Some(code) => Outcome::Exit(code),
+                    None => Outcome::Continue,
+                }
+            }
+            Some(batch::Outcome::DirectoryChanged) => Outcome::Continue,
+            None => {
+                console::println(&alloc::format!("Cannot find the batch file {path}."));
+                Outcome::Continue
+            }
+        }
+    }
+
+    /// List the volumes, for `DIR \`.
+    fn list_drives(&mut self) {
+        console::println(" Volume in drive C is KOSMOS");
+        console::println("");
+        for (letter, name) in console::drives() {
+            console::println(&alloc::format!(" {name}"));
+            let _ = letter;
+        }
+        console::println("");
+    }
+
     /// `CD`: show or change the current directory.
     fn command_cd(&mut self, path: Option<&str>) {
         match path {
@@ -218,7 +332,14 @@ impl Shell {
                 }
             }
             Some(path) => {
-                if !console::set_current_directory(path) {
+                // `CD D:` changes to the current directory of drive D, which is
+                // its root in KOSMOS; `CD D:\` is the same thing spelled out.
+                let path = if path.len() == 2 && path.ends_with(':') {
+                    alloc::format!("{path}\\")
+                } else {
+                    String::from(path)
+                };
+                if !console::set_current_directory(&path) {
                     console::println("The system cannot find the path specified.");
                 }
             }
@@ -269,6 +390,10 @@ impl Shell {
         console::println("  REM [text]     Records a comment in a script.");
         console::println("  TIME           Displays how long the system has been up.");
         console::println("  TYPE file      Displays the contents of a text file.");
+        console::println("  VOL            Displays the disk volume label and serial number.");
+        console::println("  PAUSE          Suspends processing of a batch file.");
+        console::println("  CALL file      Runs another batch file and returns.");
+        console::println("  SET            Displays the current environment variables.");
         console::println("  VER            Displays the operating system version.");
     }
 }

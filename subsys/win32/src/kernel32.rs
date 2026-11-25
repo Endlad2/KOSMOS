@@ -130,27 +130,18 @@ fn string_to_wide(text: &str, destination: LPWSTR, capacity: usize) -> Option<us
     utf8_to_wide(text, wide)
 }
 
-/// Convert a path from UTF-16 to the form the file system understands.
+/// Convert a path from UTF-16 into the absolute form the host understands.
 ///
-/// Windows paths use backslashes and may be absolute (`\SYSTEM32\CMD.EXE`) or
-/// relative (`CMD.EXE`).  Relative paths are resolved against the current
-/// directory here so that the rest of the subsystem only ever sees absolute
-/// paths.
+/// The host does the resolving, because it owns the current directory and knows
+/// which drive letters exist.  This function only converts the encoding and
+/// normalises the separators, which is all the API layer should be doing.
 fn resolve_path(pointer: LPCWSTR) -> Option<String> {
     let raw = wide_to_string(pointer)?;
-    let mut path = raw.replace('/', "\\");
+    let path = raw.replace('/', "\\");
     if path.is_empty() {
         return None;
     }
-    if !path.starts_with('\\') {
-        let current = with_host(|host| host.current_directory());
-        if current.ends_with('\\') {
-            path = alloc::format!("{current}{path}");
-        } else {
-            path = alloc::format!("{current}\\{path}");
-        }
-    }
-    Some(path)
+    Some(with_host(|host| host.resolve_path(&path)))
 }
 
 // ---------------------------------------------------------------------------
@@ -758,6 +749,22 @@ pub extern "win64" fn GetCommandLineA() -> *mut u8 {
 #[no_mangle]
 pub extern "win64" fn ExitProcess(code: DWORD) -> ! {
     with_host(|host| host.exit_process(code as i32))
+}
+
+/// `GetLogicalDrives`.
+///
+/// A bit mask of the drive letters that exist: bit 0 is `A:`, bit 1 is `B:`, and
+/// so on.  This is how a program discovers the volumes it can use.
+#[no_mangle]
+pub extern "win64" fn GetLogicalDrives() -> DWORD {
+    let mut mask = 0u32;
+    for (letter, _) in with_host(|host| host.volumes()) {
+        let index = (letter.to_ascii_uppercase() as u8).wrapping_sub(b'A');
+        if index < 26 {
+            mask |= 1 << index;
+        }
+    }
+    mask
 }
 
 /// `GetLastError`.

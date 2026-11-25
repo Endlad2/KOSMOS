@@ -19,9 +19,6 @@ use crate::memory::frames;
 use crate::memory::paging::{self, PAGE_SIZE};
 use crate::process;
 
-/// Directory the shell starts in.
-const SYSTEM_ROOT: &str = "\\";
-
 /// Start of the region set aside for the Win32 process heap.
 ///
 /// It lies between the image region - which starts at
@@ -59,7 +56,7 @@ impl KernelHost {
     /// Create the host with the given command line.
     pub fn new(command_line: String) -> Self {
         Self {
-            directory: String::from(SYSTEM_ROOT),
+            directory: alloc::format!("{}:\\", fs::boot_letter() as char),
             command_line,
             files: Vec::new(),
             heap_next: USER_HEAP_BASE,
@@ -74,6 +71,14 @@ impl KernelHost {
         let mut path = String::from(path);
         if path.is_empty() {
             return self.directory.clone();
+        }
+        // An explicit drive letter is absolute: `D:\X` means exactly that.
+        if path.len() >= 2 && path.as_bytes()[1] == b':' {
+            let mut resolved = path.to_ascii_uppercase();
+            if resolved.len() == 2 {
+                resolved.push('\\');
+            }
+            return resolved;
         }
         if !path.starts_with('\\') {
             let base = if self.directory.ends_with('\\') {
@@ -156,6 +161,8 @@ impl Host for KernelHost {
 
     fn list_directory(&mut self, path: &str) -> Option<Vec<FileInfo>> {
         let resolved = self.resolve(path);
+        // The root of a volume has no directory entry of its own, so listing it
+        // goes straight to the file system's cluster zero.
         let entries = fs::list_directory(&resolved)?;
         Some(
             entries
@@ -174,9 +181,23 @@ impl Host for KernelHost {
         self.directory.clone()
     }
 
+    fn resolve_path(&self, path: &str) -> String {
+        self.resolve(path)
+    }
+
+    fn volumes(&mut self) -> Vec<(char, alloc::string::String)> {
+        let mut volumes = Vec::new();
+        for index in 0..fs::volume_count() {
+            let letter = (fs::boot_letter() + index as u8) as char;
+            volumes.push((letter, alloc::format!("{letter}:")));
+        }
+        volumes
+    }
+
     fn set_current_directory(&mut self, path: &str) -> bool {
         let resolved = self.resolve(path);
-        if resolved != "\\" && fs::lookup(&resolved).is_none() {
+        // A volume root exists by definition; anything else has to be found.
+        if !fs::is_volume_root(&resolved) && fs::lookup(&resolved).is_none() {
             return false;
         }
         self.directory = resolved;

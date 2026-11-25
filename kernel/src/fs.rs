@@ -1,14 +1,21 @@
 //! Volumes and the namespace.
 //!
-//! KOSMOS mounts every FAT32 volume it finds.  A path such as `\SYSTEM32\CMD.EXE`
-//! is resolved by asking each volume in turn, which is what makes the same
-//! system image work no matter which disk the firmware booted from: the BIOS
-//! loader reads its kernel from the raw first disk, the UEFI loader from a FAT
-//! partition, and the data volume may be either of them.
+//! KOSMOS mounts every FAT32 volume it finds and gives each one a drive letter,
+//! the way Windows does.  A path such as `C:\SYSTEM32\CMD.EXE` names a volume
+//! explicitly; a path without a letter is searched for on every volume in turn.
+//!
+//! That second rule is what makes one system image work no matter which disk the
+//! firmware booted from: the BIOS loader reads its kernel from the raw first
+//! disk, the UEFI loader from a FAT partition, and the data volume may be
+//! either.  Programs should not have to know.
+//!
+//! # Ordering
 //!
 //! Volumes are ordered by preference: a volume that contains [`BOOT_MARKER`] is
-//! searched first, because that is the volume the system was installed on.
+//! searched first and becomes `C:`, because that is the volume the system was
+//! installed on.  The rest follow in the order the disks were probed.
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use kosmos_ata::AtaDrive;
@@ -16,7 +23,10 @@ use kosmos_fat::{DirEntry, Fat32};
 use kosmos_log::{kinfo, kwarn};
 
 /// A file that marks the volume the system was installed on.
-pub const BOOT_MARKER: &str = "\\INIT.BIN";
+pub const BOOT_MARKER: &str = "\\CMD.EXE";
+
+/// The first drive letter handed out.
+const FIRST_LETTER: u8 = b'C';
 
 /// A mounted volume.
 pub struct Volume {
@@ -24,6 +34,8 @@ pub struct Volume {
     pub file_system: Fat32<AtaDrive>,
     /// Index of the disk it lives on, for diagnostics.
     pub disk: usize,
+    /// Drive letter, as an upper case ASCII character.
+    pub letter: u8,
 }
 
 /// Every mounted volume, in search order.
@@ -37,11 +49,7 @@ pub fn init() {
 
     for (index, disk) in disks.into_iter().enumerate() {
         let Some(disk) = disk else { continue };
-        kinfo!(
-            "  disk {index}: {} MiB, lba48={}",
-            disk.sectors / 2048,
-            disk.supports_lba48
-        );
+        kinfo!("  disk {index}: {} MiB, lba48={}", disk.sectors / 2048, disk.supports_lba48);
         match Fat32::mount(disk) {
             Ok(file_system) => {
                 kinfo!(
@@ -51,7 +59,8 @@ pub fn init() {
                 );
                 // SAFETY: single threaded boot.
                 unsafe {
-                    (*core::ptr::addr_of_mut!(VOLUMES)).push(Volume { file_system, disk: index });
+                    (*core::ptr::addr_of_mut!(VOLUMES))
+                        .push(Volume { file_system, disk: index, letter: FIRST_LETTER });
                 }
             }
             Err(error) => {
@@ -60,11 +69,13 @@ pub fn init() {
         }
     }
 
+    // SAFETY: single threaded boot.
     if unsafe { (*core::ptr::addr_of!(VOLUMES)).is_empty() } {
         kwarn!("no FAT32 volume found");
         return;
     }
     prefer_boot_volume();
+    assign_letters();
 }
 
 /// Move the volume that holds the boot marker to the front of the list.
@@ -82,6 +93,50 @@ fn prefer_boot_volume() {
     }
 }
 
+/// Give every volume a letter, in list order.
+fn assign_letters() {
+    // SAFETY: single threaded boot.
+    let volumes = unsafe { &mut *core::ptr::addr_of_mut!(VOLUMES) };
+    for (index, volume) in volumes.iter_mut().enumerate() {
+        volume.letter = FIRST_LETTER + index as u8;
+    }
+    let letters: Vec<String> =
+        volumes.iter().map(|volume| alloc::format!("{}:", volume.letter as char)).collect();
+    kinfo!("drive letters: {}", letters.join(" "));
+}
+
+/// Number of mounted volumes.
+pub fn volume_count() -> usize {
+    // SAFETY: the list is installed once and only read afterwards.
+    unsafe { (*core::ptr::addr_of!(VOLUMES)).len() }
+}
+
+/// The letter of the boot volume, which is the one programs start on.
+pub fn boot_letter() -> u8 {
+    // SAFETY: see `volume_count`.
+    unsafe { (*core::ptr::addr_of!(VOLUMES)).first().map(|volume| volume.letter).unwrap_or(FIRST_LETTER) }
+}
+
+/// Split a path into an optional drive letter and the rest.
+///
+/// `C:\A\B` becomes `(Some(b'C'), "\A\B")`; `\A\B` becomes `(None, "\A\B")`.
+pub fn split_drive(path: &str) -> (Option<u8>, &str) {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        (Some(bytes[0].to_ascii_uppercase()), &path[2..])
+    } else {
+        (None, path)
+    }
+}
+
+/// Run `f` with the volume that owns `letter`.
+fn with_letter<R>(letter: u8, mut f: impl FnMut(&mut Volume) -> Option<R>) -> Option<R> {
+    // SAFETY: the volumes are installed once during boot and only borrowed
+    // mutably here, from a single thread.
+    let volumes = unsafe { &mut *core::ptr::addr_of_mut!(VOLUMES) };
+    volumes.iter_mut().find(|volume| volume.letter == letter).and_then(&mut f)
+}
+
 /// Run `f` with every mounted volume until one returns `Some`.
 pub fn with_volume<R>(mut f: impl FnMut(&mut Volume) -> Option<R>) -> Option<R> {
     // SAFETY: the volumes are installed once during boot and only borrowed
@@ -95,14 +150,23 @@ pub fn with_volume<R>(mut f: impl FnMut(&mut Volume) -> Option<R>) -> Option<R> 
     None
 }
 
-/// Look up a path on the first volume that has it.
+/// Run `f` on the volume a path names, or on every volume when it names none.
+fn with_path<R>(path: &str, mut f: impl FnMut(&mut Volume, &str) -> Option<R>) -> Option<R> {
+    let (letter, rest) = split_drive(path);
+    match letter {
+        Some(letter) => with_letter(letter, |volume| f(volume, rest)),
+        None => with_volume(|volume| f(volume, rest)),
+    }
+}
+
+/// Look up a path, honouring a drive letter when there is one.
 pub fn lookup(path: &str) -> Option<DirEntry> {
-    with_volume(|volume| volume.file_system.lookup(path).ok())
+    with_path(path, |volume, path| volume.file_system.lookup(path).ok())
 }
 
 /// List a directory, returning its entries.
 pub fn list_directory(path: &str) -> Option<Vec<DirEntry>> {
-    with_volume(|volume| {
+    with_path(path, |volume, path| {
         let entry = volume.file_system.lookup(path).ok()?;
         if !entry.is_dir() {
             return None;
@@ -121,11 +185,20 @@ pub fn list_directory(path: &str) -> Option<Vec<DirEntry>> {
 
 /// Read a whole file into memory.
 pub fn read_file(path: &str) -> Option<Vec<u8>> {
-    with_volume(|volume| {
+    with_path(path, |volume, path| {
         let entry = volume.file_system.lookup(path).ok()?;
         let mut buffer = alloc::vec![0u8; entry.size as usize];
         let read = volume.file_system.read_whole_file(&entry, &mut buffer).ok()?;
         buffer.truncate(read);
         Some(buffer)
     })
+}
+
+/// Whether a path names a volume root rather than a directory in it.
+///
+/// `C:` and `C:\` are the root of a volume; there is no file system object to
+/// look up, so callers that list a directory handle it specially.
+pub fn is_volume_root(path: &str) -> bool {
+    let (_, rest) = split_drive(path);
+    rest.is_empty() || rest == "\\"
 }

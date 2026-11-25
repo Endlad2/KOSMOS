@@ -22,12 +22,20 @@ KOSMOS/
     kosmos-font/              console bitmap font
     kosmos-port-io/           x86 port I/O primitives
     kosmos-serial/            16550 UART driver
+    kosmos-block/             the block device trait
+    kosmos-ata/               ATA PIO driver
+    kosmos-fat/               read-only FAT32
+    kosmos-pe/                PE32/PE32+ images: parse, map, relocate, import
+    kosmos-syscall/           the system call stubs user programs call
   boot/bootloader/            boot loader: architecture dispatch + shared logic
     amd64/                    x86_64 platform crate
       bios/                   legacy BIOS: fasm stage 1/2 + Rust long mode loader
       uefi/                   UEFI: uefi-rs application
   kernel/                     kernel: architecture dispatch + portable core
     amd64/                    x86_64 platform crate (cpu, framebuffer console)
+  subsys/win32/               the Win32 personality: kernel32, ntdll, msvcrt
+  userspace/cmd/              the command interpreter, a real PE32+ program
+  disk/                       the contents of the data volume
   kosmos_build.py             the build tool
 ```
 
@@ -74,6 +82,30 @@ Requirements: a Rust toolchain with the `x86_64-unknown-none` and
 `x86_64-unknown-uefi` targets, `fasm`, `objcopy`, `mkfs.vfat`, `mtools`, QEMU
 and the OVMF firmware.  `doctor` tells you what is missing.
 
+## The Windows personality
+
+KOSMOS does not reimplement Windows; it presents the Win32 API to programs that
+expect it.  The pieces are deliberately separate:
+
+```
+subsys/win32      the API: kernel32, ntdll, msvcrt, a module registry
+kernel/src/thunks the boundary: every import becomes a system call
+kernel/src/pe_loader   mapping a PE image into user space
+userspace/cmd     cmd.exe itself, a PE32+ program with no C runtime
+```
+
+A program calls `kernel32!WriteConsoleW` the way it always has: through a
+function pointer in its import address table.  What it finds there is a small
+stub that enters the kernel with `int 0x80`; the kernel calls the real
+implementation with the Windows calling convention and returns the result.  The
+program never sees kernel code and the kernel never trusts the program's stack.
+
+`cmd.exe` is built for `x86_64-pc-windows-gnu` and linked with no CRT startup,
+no C runtime and no borrowed source.  It implements `CD`, `CLS`, `DIR`, `ECHO`,
+`EXIT`, `HELP`, `PAUSE`, `REM`, `SET`, `TIME`, `TYPE`, `VER` and `VOL`, plus a
+batch interpreter with `GOTO`, labels, `IF EXIST`, `CALL` and `ECHO OFF`, and it
+runs `AUTOEXEC.BAT` at startup.
+
 ## Status
 
 Working today:
@@ -83,6 +115,19 @@ Working today:
 * 64 bit kernel with its own GDT/TSS, IDT with exception reporting, PIC, PIT
 * Serial console and a linear framebuffer text console sharing one log sink
 * Physical memory map handover
+* Physical and virtual memory management, a kernel heap, per-process address
+  spaces with a user/supervisor split
+* Ring 3 with system calls, a kernel stack per thread, and an exit path
+* Read-only FAT32 with long file names, mounted per volume with drive letters
+* A PE32+ loader: sections, base relocations, import binding
+* A Win32 subsystem and `cmd.exe` running in ring 3 on both BIOS and UEFI
+
+Not yet:
+
+* Writing to disk; every volume is read only
+* Loading a program other than the one the kernel starts
+* Threads, scheduling, and more than one process
+* The native API beyond the handful of functions `kernel32` needs
 
 See `docs/` for the architecture notes.
 

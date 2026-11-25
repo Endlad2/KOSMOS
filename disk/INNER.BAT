@@ -1,0 +1,2 @@
+@ECHO OFF
+ECHO from INNER.BAT

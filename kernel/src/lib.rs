@@ -198,7 +198,9 @@ fn run_init() {
     kosmos_log::set_max_level(kosmos_log::Level::Warn);
 
     let code = process::run_image("cmd.exe", loaded.entry, loaded.base, loaded.size);
-    kinfo!("cmd.exe finished with code {code}");
+    // Report at warn level: the log is quiet by this point, but the exit code of
+    // the last program is exactly the sort of thing a user needs to see.
+    kosmos_log::kwarn!("cmd.exe finished with code {code}");
 }
 
 /// Show what is on the mounted volume, and read a file back to prove the

@@ -92,6 +92,30 @@ kernel keeps using it.  Three layers sit on top:
 The heap lives at `0x1_0000_0000`, right above the identity mapped region, so it
 never collides with physical memory.
 
+## User space
+
+User space lives at `0x0000_0080_0000_0000`, in PML4 slot 1.  That is not an
+arbitrary choice: the first 4 GiB are identity mapped with 2 MiB pages, and a
+huge page cannot carry the user bit for only part of its range.  Putting user
+space outside the identity map means the kernel's own mapping is untouched and
+the user/supervisor split is decided by one page table entry instead of by
+carving holes in a huge page.
+
+Three regions sit in slot 1, and they do not overlap:
+
+| Range | What |
+| --- | --- |
+| `0x8000_0000_0000` + 2 MiB per image | loaded PE images |
+| `0x8000_0800_0000` upward | the Win32 process heap |
+| `0x8010_0000_0000` | the thunk page |
+| `0x807f_ff00_0000` | the user stack, growing down |
+
+Every level of the page table along the path to a user address carries the user
+bit.  `paging::mark_user_path` sets them, and `paging::split_huge_page` breaks a
+2 MiB page into 4 KiB pages when a mapping falls inside one - which is what
+allows the heap to grow page by page inside a region the identity map already
+covers.
+
 ## The build tool
 
 `kosmos_build.py` is the entry point for everything that produces an artifact:
