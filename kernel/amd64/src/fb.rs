@@ -305,4 +305,23 @@ impl Console for FramebufferConsole {
             self.put_byte(byte);
         }
     }
+
+    fn clear(&self) {
+        FramebufferConsole::clear(self);
+    }
+
+    fn move_cursor(&self, column: usize, row: usize) -> bool {
+        if column >= self.columns || row >= self.rows {
+            return false;
+        }
+        // SAFETY: see `state`.
+        let state = unsafe { self.state() };
+        state.cursor_x = column;
+        state.cursor_y = row;
+        true
+    }
+
+    fn size(&self) -> Option<(usize, usize)> {
+        Some((self.columns, self.rows))
+    }
 }

@@ -1,0 +1,258 @@
+//! The bridge between the Win32 subsystem and KOSMOS.
+//!
+//! The subsystem knows Windows semantics; it knows nothing about ATA, FAT32 or
+//! the framebuffer console.  Everything it needs arrives through
+//! [`kosmos_win32::Host`], implemented here on top of the kernel's own file
+//! system and console.
+//!
+//! This is the whole point of the split: the Win32 API is portable, the kernel
+//! is not, and the two meet in exactly one file.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use kosmos_log::kinfo;
+use kosmos_win32::host::{FileInfo, Host};
+
+use crate::fs;
+use crate::memory::frames;
+use crate::memory::paging::{self, PAGE_SIZE};
+use crate::process;
+
+/// Directory the shell starts in.
+const SYSTEM_ROOT: &str = "\\";
+
+/// Start of the region set aside for the Win32 process heap.
+///
+/// It lies between the image region - which starts at
+/// [`IMAGE_BASE`](crate::process::IMAGE_BASE) and grows by two megabytes per
+/// loaded program - and the thunk page, so nothing else ever claims it.
+const USER_HEAP_BASE: u64 = crate::process::IMAGE_BASE + 0x0800_0000;
+
+/// An open file: the path plus how far into it we have read.
+struct OpenFile {
+    /// The resolved path, kept for diagnostics.
+    #[allow(dead_code)]
+    path: String,
+    /// The whole file, read when it was opened.
+    ///
+    /// FAT32 reads in whole clusters anyway, and a shell program opens files it
+    /// is about to read, so caching the contents is both simpler and faster
+    /// than seeking for every `ReadFile`.
+    contents: Vec<u8>,
+    position: usize,
+}
+
+/// The kernel side of the Win32 subsystem.
+pub struct KernelHost {
+    /// The current working directory, as Windows spells it.
+    directory: String,
+    /// The command line of the running program.
+    command_line: String,
+    /// Open files, indexed by the handle the subsystem handed out.
+    files: Vec<Option<OpenFile>>,
+    /// Next free address in the region reserved for the process heap.
+    heap_next: u64,
+}
+
+impl KernelHost {
+    /// Create the host with the given command line.
+    pub fn new(command_line: String) -> Self {
+        Self {
+            directory: String::from(SYSTEM_ROOT),
+            command_line,
+            files: Vec::new(),
+            heap_next: USER_HEAP_BASE,
+        }
+    }
+
+    /// Turn a Windows path into the path the file system understands.
+    ///
+    /// The FAT driver in KOSMOS takes `\NAME` style paths and searches every
+    /// mounted volume, so a Windows path maps onto it directly.
+    fn resolve(&self, path: &str) -> String {
+        let mut path = String::from(path);
+        if path.is_empty() {
+            return self.directory.clone();
+        }
+        if !path.starts_with('\\') {
+            let base = if self.directory.ends_with('\\') {
+                self.directory.clone()
+            } else {
+                alloc::format!("{}\\", self.directory)
+            };
+            path = alloc::format!("{base}{path}");
+        }
+        // Collapse a trailing backslash, except for the root itself.
+        while path.len() > 1 && path.ends_with('\\') {
+            path.pop();
+        }
+        path
+    }
+}
+
+impl Host for KernelHost {
+    fn console_write(&mut self, text: &str) {
+        kosmos_log::write_bytes(text.as_bytes());
+    }
+
+    fn console_read_line(&mut self) -> Option<String> {
+        let mut line = String::new();
+        loop {
+            let byte = loop {
+                if let Some(byte) = crate::arch::cpu::irq::read_char() {
+                    break byte;
+                }
+                // SAFETY: the IDT is installed and every unmasked line has a
+                // handler.
+                unsafe { crate::arch::cpu::enable_interrupts() };
+                crate::arch::cpu::halt();
+            };
+            match byte {
+                b'\n' => return Some(line),
+                0x08 => {
+                    // Backspace: remove the last character and erase it from
+                    // the screen so the console matches what the program sees.
+                    if line.pop().is_some() {
+                        kosmos_log::write_bytes(b"\x08 \x08");
+                    }
+                }
+                byte if byte >= 0x20 => {
+                    line.push(byte as char);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn open_file(&mut self, path: &str) -> Option<u64> {
+        let resolved = self.resolve(path);
+        let contents = fs::read_file(&resolved)?;
+        let slot = match self.files.iter().position(|slot| slot.is_none()) {
+            Some(slot) => slot,
+            None => {
+                self.files.push(None);
+                self.files.len() - 1
+            }
+        };
+        self.files[slot] = Some(OpenFile { path: resolved, contents, position: 0 });
+        Some(slot as u64)
+    }
+
+    fn read_file(&mut self, handle: u64, buffer: &mut [u8]) -> Option<usize> {
+        let file = self.files.get_mut(handle as usize)?.as_mut()?;
+        let available = file.contents.len().saturating_sub(file.position);
+        let count = available.min(buffer.len());
+        buffer[..count].copy_from_slice(&file.contents[file.position..file.position + count]);
+        file.position += count;
+        Some(count)
+    }
+
+    fn close_file(&mut self, handle: u64) {
+        if let Some(slot) = self.files.get_mut(handle as usize) {
+            *slot = None;
+        }
+    }
+
+    fn list_directory(&mut self, path: &str) -> Option<Vec<FileInfo>> {
+        let resolved = self.resolve(path);
+        let entries = fs::list_directory(&resolved)?;
+        Some(
+            entries
+                .into_iter()
+                .map(|entry| FileInfo {
+                    name: String::from(entry.name()),
+                    size: u64::from(entry.size),
+                    is_directory: entry.is_dir(),
+                    read_only: entry.attributes & kosmos_fat::ATTR_READ_ONLY != 0,
+                })
+                .collect(),
+        )
+    }
+
+    fn current_directory(&self) -> String {
+        self.directory.clone()
+    }
+
+    fn set_current_directory(&mut self, path: &str) -> bool {
+        let resolved = self.resolve(path);
+        if resolved != "\\" && fs::lookup(&resolved).is_none() {
+            return false;
+        }
+        self.directory = resolved;
+        true
+    }
+
+    fn command_line(&self) -> String {
+        self.command_line.clone()
+    }
+
+    fn uptime_millis(&self) -> u64 {
+        // The timer runs at a fixed frequency, so ticks convert to milliseconds
+        // exactly.
+        crate::arch::ticks() * (1000 / u64::from(crate::arch::cpu::TIMER_HZ))
+    }
+
+    fn exit_process(&mut self, code: i32) -> ! {
+        process::exit(code)
+    }
+
+    fn console_clear(&mut self) {
+        kosmos_log::clear();
+    }
+
+    fn console_move_cursor(&mut self, column: usize, row: usize) -> bool {
+        kosmos_log::move_cursor(column, row)
+    }
+
+    fn console_size(&mut self) -> Option<(usize, usize)> {
+        kosmos_log::size()
+    }
+
+    fn map_user_memory(&mut self, size: usize) -> Option<u64> {
+        // Round to whole pages: the heap asks for chunks, and a partial page
+        // would leave the rest of it unusable and unmapped.
+        let bytes = (size as u64).next_multiple_of(PAGE_SIZE);
+        let base = self.heap_next;
+        let pages = bytes / PAGE_SIZE;
+        for index in 0..pages {
+            let frame = frames::allocate_zeroed()?;
+            // SAFETY: the range from `USER_HEAP_BASE` upward belongs to user
+            // space and the heap never asks for the same address twice.
+            let ok = unsafe {
+                paging::map_page(
+                    base + index * PAGE_SIZE,
+                    frame,
+                    paging::FLAG_PRESENT | paging::FLAG_WRITABLE | paging::FLAG_USER,
+                )
+            };
+            if !ok {
+                // SAFETY: the frame is ours and unused.
+                unsafe { frames::free(frame) };
+                return None;
+            }
+        }
+        self.heap_next += bytes;
+        Some(base)
+    }
+
+    fn sleep_millis(&mut self, millis: u64) {
+        let ticks = millis / (1000 / u64::from(crate::arch::cpu::TIMER_HZ)).max(1);
+        let deadline = crate::arch::ticks() + ticks;
+        while crate::arch::ticks() < deadline {
+            crate::arch::cpu::halt();
+        }
+    }
+}
+
+/// Install the host and report what the subsystem provides.
+pub fn init(command_line: String) {
+    // SAFETY: single threaded boot; the host lives for the rest of the run.
+    let host: &'static mut KernelHost =
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(KernelHost::new(command_line)));
+    kosmos_win32::install_host(host);
+
+    for (module, exports) in kosmos_win32::modules::table() {
+        kinfo!("win32: {module}.dll with {} exports", exports.len());
+    }
+}

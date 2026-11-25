@@ -16,6 +16,47 @@ pub trait Console: Sync {
     fn write_str(&self, s: &str) {
         self.write_bytes(s.as_bytes());
     }
+
+    /// Erase the screen and put the cursor at the top left.
+    ///
+    /// Optional: a console that cannot be cleared - a serial port, for instance
+    /// - simply does nothing, which is the right behaviour for a stream.
+    fn clear(&self) {}
+
+    /// Move the cursor to a cell, counted from the top left.
+    ///
+    /// Returns whether the console could honour it.  Also optional.
+    fn move_cursor(&self, _column: usize, _row: usize) -> bool {
+        false
+    }
+
+    /// Size of the screen in cells, or `None` when the console has no shape.
+    fn size(&self) -> Option<(usize, usize)> {
+        None
+    }
+}
+
+/// Erase the installed console, if it can be erased.
+pub fn clear() {
+    // SAFETY: see the comment on `Sink`.
+    if let Some(console) = unsafe { *SINK.0.get() } {
+        console.clear();
+    }
+}
+
+/// Move the cursor of the installed console.
+pub fn move_cursor(column: usize, row: usize) -> bool {
+    // SAFETY: see the comment on `Sink`.
+    match unsafe { *SINK.0.get() } {
+        Some(console) => console.move_cursor(column, row),
+        None => false,
+    }
+}
+
+/// Size of the installed console in cells.
+pub fn size() -> Option<(usize, usize)> {
+    // SAFETY: see the comment on `Sink`.
+    unsafe { (*SINK.0.get()).and_then(|console| console.size()) }
 }
 
 struct Sink(core::cell::UnsafeCell<Option<&'static dyn Console>>);

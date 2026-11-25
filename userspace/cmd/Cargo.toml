@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "kosmos-cmd"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "KOSMOS command interpreter: a Windows PE32+ program that talks to kernel32"
+
+# Built for the Windows ABI on purpose.  `cmd.exe` is a Windows program: a PE32+
+# image that imports from kernel32.dll and is called with the Windows x64
+# calling convention.  Building it for the host would prove nothing.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "cmd"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+debug = true
+lto = true

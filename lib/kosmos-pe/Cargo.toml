@@ -1,0 +1,8 @@
+[package]
+name = "kosmos-pe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Portable Executable parsing and loading"
+
+[dependencies]

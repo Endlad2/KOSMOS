@@ -106,7 +106,14 @@ pub fn init(boot_info: &BootInfo) -> FrameStats {
 
     // Belt and braces: the kernel image and the boot information block are
     // ours no matter what the map says.
-    reserve_in(bitmap, boot_info.kernel_base, boot_info.kernel_size, total);
+    //
+    // `kernel_size` from the boot loader is the size of the *flat binary*,
+    // which does not include `.bss`.  The kernel's own variables and its stack
+    // live there, so the reservation has to run to the end of the image the
+    // linker produced, not to the end of the file.
+    let image_end = boot_info.kernel_base + boot_info.kernel_size;
+    let image_end = image_end.max(crate::image_end());
+    reserve_in(bitmap, boot_info.kernel_base, image_end - boot_info.kernel_base, total);
     reserve_in(
         bitmap,
         boot_info as *const BootInfo as u64,

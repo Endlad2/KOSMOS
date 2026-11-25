@@ -1,0 +1,9 @@
+[package]
+name = "kosmos-win32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The KOSMOS Win32 subsystem: kernel32, ntdll and the DLL registry"
+
+[dependencies]
+kosmos-log.workspace = true

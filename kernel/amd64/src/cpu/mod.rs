@@ -7,6 +7,7 @@ pub mod pic;
 pub mod pit;
 pub mod syscall;
 pub mod usermode;
+pub mod win64;
 
 /// Bring the CPU into a state where the portable kernel code can run:
 /// our own GDT, a working IDT, remapped PIC and a ticking timer.

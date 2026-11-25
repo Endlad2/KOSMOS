@@ -108,7 +108,9 @@ class Context:
         if (TOOLS / "rustup").is_dir():
             env.setdefault("RUSTUP_HOME", str(TOOLS / "rustup"))
         env.setdefault("CARGO_TARGET_DIR", str(TARGET_DIR))
-        env["RUSTFLAGS"] = env.get("RUSTFLAGS", "")
+        # Do not set RUSTFLAGS at all: an empty value overrides the rustflags
+        # from a crate's `.cargo/config.toml`, which is where the cross link
+        # flags live.
         return env
 
 
@@ -380,7 +382,7 @@ def build_bios() -> Path:
     kernel_sectors = (len(kernel_bytes) + SECTOR - 1) // SECTOR if kernel_bytes else 0
     kernel_lba = 1 + stage2_sectors
 
-    build_userspace()
+    build_cmd()
     build_data_disk()
     stage1 = build_stage1(len(stage2), kernel_lba, kernel_sectors, len(kernel_bytes))
 
@@ -461,27 +463,32 @@ def build_uefi() -> Path:
     return image
 
 
-def build_userspace() -> Path:
-    """Build the user space programs and stage them for the data volume."""
-    step("User space")
-    cargo(
-        [
-            "build",
-            "--target",
-            "x86_64-unknown-none",
-            "--package",
-            "kosmos-init",
-            "--features",
-            "user-bin",
-            "--bin",
-            "init",
-        ]
+def build_cmd() -> Path:
+    """Build `cmd.exe`, a real Windows PE32+ program.
+
+    It is built for `x86_64-pc-windows-gnu` on purpose: KOSMOS runs Windows
+    binaries, so its command interpreter is one.  Building it for the host would
+    prove nothing.
+    """
+    step("cmd.exe (PE32+)")
+    # Run cargo from inside the program's own directory: that is where its
+    # `.cargo/config.toml` lives, and Cargo discovers configuration relative to
+    # the working directory, not the manifest path.
+    directory = SRC / "userspace/cmd"
+    env = CTX.cargo_env()
+    env["CARGO_TARGET_DIR"] = str(BUILD / "cargo-cmd")
+    profile = ["--release"] if CTX.release else []
+    run(
+        [shutil.which("cargo") or str(Path(env.get("CARGO_HOME", "")) / "bin" / "cargo"), "build", *profile],
+        env=env,
+        cwd=directory,
     )
-    elf = artifact("init")
-    out = BUILD / "userspace/INIT.BIN"
-    elf_to_bin(elf, out)
+    built = BUILD / "cargo-cmd/x86_64-pc-windows-gnu" / ("release" if CTX.release else "debug") / "cmd.exe"
+    out = BUILD / "userspace/CMD.EXE"
+    ensure_dir(out.parent)
     if not CTX.dry_run:
-        log(f"INIT.BIN: {out.stat().st_size} bytes")
+        shutil.copyfile(built, out)
+        log(f"CMD.EXE: {out.stat().st_size} bytes")
     return out
 
 
@@ -506,9 +513,10 @@ def build_data_disk() -> Path:
          "-F", "32", "-n", "KOSMOS", str(image)])
 
     # User space programs are staged next to the data files.
-    init = BUILD / "userspace/INIT.BIN"
-    if init.is_file():
-        mcopy(image, init, "INIT.BIN")
+    for program in ("CMD.EXE",):
+        staged = BUILD / "userspace" / program
+        if staged.is_file():
+            mcopy(image, staged, program)
 
     copied = 0
     if DATA_DIR.is_dir():

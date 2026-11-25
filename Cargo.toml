@@ -20,7 +20,9 @@ default-members = [
     "lib/kosmos-ata",
     "lib/kosmos-block",
     "lib/kosmos-fat",
+    "lib/kosmos-pe",
     "lib/kosmos-syscall",
+    "subsys/win32",
     "boot/bootloader/amd64/bios",
     "boot/bootloader/amd64/uefi",
     "kernel/amd64",
@@ -31,8 +33,9 @@ members = [
     "lib/kosmos-ata",
     "lib/kosmos-block",
     "lib/kosmos-fat",
+    "lib/kosmos-pe",
     "lib/kosmos-syscall",
-    "userspace/init",
+    "subsys/win32",
     "lib/kosmos-font",
     "lib/kosmos-port-io",
     "lib/kosmos-serial",
@@ -56,6 +59,8 @@ kosmos-port-io = { path = "lib/kosmos-port-io" }
 kosmos-ata = { path = "lib/kosmos-ata" }
 kosmos-block = { path = "lib/kosmos-block" }
 kosmos-fat = { path = "lib/kosmos-fat" }
+kosmos-pe = { path = "lib/kosmos-pe" }
+kosmos-win32 = { path = "subsys/win32" }
 kosmos-serial = { path = "lib/kosmos-serial" }
 
 [profile.dev]

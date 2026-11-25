@@ -37,6 +37,30 @@ impl Console for ConsoleChain {
             }
         }
     }
+
+    /// Erase the screen.
+    ///
+    /// Only the screen has a screen; the serial port is a stream, so there is
+    /// nothing to erase and nothing to tell it.
+    fn clear(&self) {
+        // SAFETY: see the Sync impl.
+        if let Some(console) = unsafe { *self.framebuffer.get() } {
+            console.clear();
+        }
+    }
+
+    fn move_cursor(&self, column: usize, row: usize) -> bool {
+        // SAFETY: see the Sync impl.
+        match unsafe { *self.framebuffer.get() } {
+            Some(console) => console.move_cursor(column, row),
+            None => false,
+        }
+    }
+
+    fn size(&self) -> Option<(usize, usize)> {
+        // SAFETY: see the Sync impl.
+        unsafe { (*self.framebuffer.get()).and_then(|console| console.size()) }
+    }
 }
 
 /// Install the serial console and make the chain the global log sink.

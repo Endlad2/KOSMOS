@@ -34,6 +34,15 @@ pub const STACK_SIZE: u64 = 64 * 1024;
 /// Top of the user stack.
 pub const STACK_TOP: u64 = 0x0000_0080_7FF0_0000;
 
+/// Page holding the code a program returns into if it never calls `ExitProcess`.
+///
+/// The Windows x64 convention says a function is entered with a return address
+/// on the stack, and the compiler relies on it: it aligns its own frame against
+/// `rsp + 8` and emits `movdqa` for the aligned spills.  Entering with `rsp`
+/// exactly at the top of the stack leaves it eight bytes off, and the first
+/// aligned store faults.  So a real return address is pushed, pointing here.
+pub const EXIT_TRAMPOLINE: u64 = STACK_TOP;
+
 /// A process: a name, an address space and the pages mapped into it.
 pub struct Process {
     pub id: ProcessId,
@@ -74,24 +83,6 @@ impl Process {
         Some(())
     }
 
-    /// Copy `data` into the process at `address`, mapping pages as needed.
-    fn write(&mut self, address: u64, data: &[u8]) -> Option<()> {
-        let end = address + data.len() as u64;
-        let first = address & !(PAGE_SIZE - 1);
-        let last = (end + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-        for page in (first..last).step_by(PAGE_SIZE as usize) {
-            if paging::translate(page).is_none() {
-                self.map(page, PAGE_SIZE)?;
-            }
-        }
-        // SAFETY: every page of the range is mapped in the current address
-        // space, which is this process's.
-        unsafe {
-            core::ptr::copy_nonoverlapping(data.as_ptr(), address as *mut u8, data.len());
-        }
-        Some(())
-    }
-
     /// Release every page the process owns.
     fn release(&mut self) {
         for frame in self.pages.drain(..) {
@@ -110,8 +101,14 @@ struct KernelStack {
 }
 
 impl KernelStack {
-    /// Size of the stack: 16 KiB is plenty for the kernel entry path.
-    const SIZE: u64 = 16 * 1024;
+    /// Size of the kernel stack.
+    ///
+    /// This is the stack a system call runs on, so it has to cover the deepest
+    /// path a Win32 call can take - which includes the whole FAT32 driver when a
+    /// program lists a directory.  16 KiB was enough for the console and the
+    /// timer; 64 KiB leaves room for the file system without becoming wasteful
+    /// (sixteen frames out of sixty-five thousand).
+    const SIZE: u64 = 64 * 1024;
 
     fn allocate() -> Option<KernelStack> {
         let pages = Self::SIZE / PAGE_SIZE;
@@ -145,25 +142,39 @@ impl KernelStack {
     }
 }
 
-/// Load `image` at [`IMAGE_BASE`], map a stack and run it in ring 3.
+/// Map a stack and run an already loaded image in ring 3.
+///
+/// The image itself is mapped by the PE loader; this function only adds the
+/// user stack, sets up the kernel stack the CPU switches to on a system call,
+/// and drops to ring 3.
 ///
 /// Returns the exit code.
-pub fn run_image(name: &str, image: &[u8], entry_offset: u64) -> i32 {
+pub fn run_image(name: &str, entry: u64, _image_base: u64, _image_size: u64) -> i32 {
     let mut process = Process::new(name);
     kinfo!("process {} ({}) starting", process.id, process.name);
 
-    if process.write(IMAGE_BASE, image).is_none() {
-        kwarn!("cannot map the program image");
-        process.release();
-        return -1;
-    }
     if process.map(STACK_TOP - STACK_SIZE, STACK_SIZE).is_none() {
         kwarn!("cannot map the user stack");
         process.release();
         return -1;
     }
 
-    let entry = IMAGE_BASE + entry_offset;
+    // The trampoline a program returns into when it falls off the end without
+    // calling `ExitProcess`.  It terminates the process with code 1.
+    if process.map(EXIT_TRAMPOLINE, PAGE_SIZE).is_none() {
+        kwarn!("cannot map the exit trampoline");
+        process.release();
+        return -1;
+    }
+    // mov eax, 1 (exit); int 0x80
+    // SAFETY: the trampoline page is mapped, writable and executable.
+    unsafe {
+        let code = EXIT_TRAMPOLINE as *mut u8;
+        core::ptr::copy_nonoverlapping([0xB8u8, 1, 0, 0, 0, 0xCD, 0x80].as_ptr(), code, 7);
+        // The return address the program sees on entry.
+        core::ptr::write_volatile((STACK_TOP - 8) as *mut u64, EXIT_TRAMPOLINE);
+    }
+
     kinfo!("entering ring 3 at {entry:#x}, stack top {STACK_TOP:#x}");
 
     // The kernel stack the CPU switches to when a system call arrives from ring
@@ -180,7 +191,10 @@ pub fn run_image(name: &str, image: &[u8], entry_offset: u64) -> i32 {
 
     // SAFETY: the image and the stack are mapped and user accessible, and the
     // kernel stack in the TSS is valid.
-    let code = unsafe { usermode::enter(entry, STACK_TOP) } as i32;
+    //
+    // `STACK_TOP - 8` holds the return address, which puts `rsp` where the
+    // Windows convention says a function's caller leaves it.
+    let code = unsafe { usermode::enter(entry, STACK_TOP - 8) } as i32;
 
     kinfo!("process {} exited with code {code}", process.id);
     process.release();

@@ -1,0 +1,87 @@
+//! The interface the Win32 subsystem needs from the kernel.
+//!
+//! The subsystem is a crate like any other: it knows the Windows ABI and the
+//! semantics of the API it implements, and nothing about how KOSMOS stores
+//! files or draws characters.  Everything it needs from below arrives through
+//! this trait, which the kernel implements once at boot.
+//!
+//! That boundary is what makes the subsystem testable and portable: the same
+//! `kernel32` implementation runs on top of FAT32 today, on top of NTFS later,
+//! and on top of a mock in a unit test.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// One directory entry as the file system sees it.
+#[derive(Debug, Clone)]
+pub struct FileInfo {
+    /// Name, without a path.
+    pub name: String,
+    /// Size in bytes.
+    pub size: u64,
+    /// Whether the entry is a directory.
+    pub is_directory: bool,
+    /// Whether the entry is read only.
+    pub read_only: bool,
+}
+
+/// Services the Win32 subsystem needs from the kernel.
+pub trait Host {
+    /// Write text to the console.
+    fn console_write(&mut self, text: &str);
+
+    /// Block until the user types a line, returning it without the newline.
+    ///
+    /// Returns `None` at end of input.
+    fn console_read_line(&mut self) -> Option<String>;
+
+    /// Open a file for reading, returning a handle.
+    fn open_file(&mut self, path: &str) -> Option<u64>;
+
+    /// Read from a file handle.
+    fn read_file(&mut self, handle: u64, buffer: &mut [u8]) -> Option<usize>;
+
+    /// Close a file handle.
+    fn close_file(&mut self, handle: u64);
+
+    /// List a directory, returning its entries.
+    fn list_directory(&mut self, path: &str) -> Option<Vec<FileInfo>>;
+
+    /// The current working directory.
+    fn current_directory(&self) -> String;
+
+    /// Change the current working directory.
+    fn set_current_directory(&mut self, path: &str) -> bool;
+
+    /// The command line this process was started with.
+    fn command_line(&self) -> String;
+
+    /// Number of milliseconds since boot.
+    fn uptime_millis(&self) -> u64;
+
+    /// Terminate the calling process.
+    fn exit_process(&mut self, code: i32) -> !;
+
+    /// Give up the CPU for a while.
+    fn sleep_millis(&mut self, millis: u64);
+
+    /// Erase the console and home the cursor.
+    fn console_clear(&mut self);
+
+    /// Move the console cursor to a cell, counted from the top left.
+    ///
+    /// Returns whether the console has a shape and accepted the position.
+    fn console_move_cursor(&mut self, column: usize, row: usize) -> bool;
+
+    /// Size of the console in cells, or `None` when it is a stream.
+    fn console_size(&mut self) -> Option<(usize, usize)>;
+
+    /// Map `size` bytes of zeroed memory into the calling process and return its
+    /// address.
+    ///
+    /// The Win32 heap is built on this.  `HeapAlloc` has to return memory the
+    /// *program* can write to, and the kernel's own heap lives at a
+    /// supervisor-only address, so handing out pointers from it faults the
+    /// moment the program touches its allocation.
+    fn map_user_memory(&mut self, size: usize) -> Option<u64>;
+}

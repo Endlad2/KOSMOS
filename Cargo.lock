@@ -89,13 +89,6 @@ name = "kosmos-font"
 version = "0.1.0"
 
 [[package]]
-name = "kosmos-init"
-version = "0.1.0"
-dependencies = [
- "kosmos-syscall",
-]
-
-[[package]]
 name = "kosmos-kernel"
 version = "0.1.0"
 dependencies = [
@@ -105,8 +98,10 @@ dependencies = [
  "kosmos-fat",
  "kosmos-kernel-amd64",
  "kosmos-log",
+ "kosmos-pe",
  "kosmos-port-io",
  "kosmos-serial",
+ "kosmos-win32",
 ]
 
 [[package]]
@@ -124,6 +119,10 @@ name = "kosmos-log"
 version = "0.1.0"
 
 [[package]]
+name = "kosmos-pe"
+version = "0.1.0"
+
+[[package]]
 name = "kosmos-port-io"
 version = "0.1.0"
 
@@ -138,6 +137,13 @@ dependencies = [
 [[package]]
 name = "kosmos-syscall"
 version = "0.1.0"
+
+[[package]]
+name = "kosmos-win32"
+version = "0.1.0"
+dependencies = [
+ "kosmos-log",
+]
 
 [[package]]
 name = "log"

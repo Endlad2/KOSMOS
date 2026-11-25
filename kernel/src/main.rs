@@ -18,6 +18,10 @@ use kosmos_log::kprintln;
 
 /// Addresses of the two linker symbols that bracket the `.bss` section.
 ///
+/// Published so the memory manager can reserve the whole image: the boot
+/// protocol only reports the size of the flat binary on disk, and `.bss` is not
+/// part of it, yet the kernel's variables and its stack live there.
+///
 /// They are read with a direct RIP-relative `lea` in inline assembly rather
 /// than through an `extern static`.  An `extern static` is preemptible from
 /// LLVM's point of view, so taking its address can go through the GOT; that is
@@ -26,7 +30,7 @@ use kosmos_log::kprintln;
 ///
 /// # Safety
 /// Only meaningful inside the kernel image.
-unsafe fn bss_bounds() -> (u64, u64) {
+pub unsafe fn bss_bounds() -> (u64, u64) {
     let start: u64;
     let end: u64;
     core::arch::asm!(
@@ -84,6 +88,9 @@ pub unsafe extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
     );
 
     zero_bss();
+    // Record the image extent *after* zeroing: the variable it lands in lives
+    // in `.bss` like everything else.
+    kosmos_kernel::set_image_end(bss_bounds().1);
 
     // Move to our own stack before running any Rust code that might use a lot
     // of it.  The boot loader's stack is fine, but it is small and about to be

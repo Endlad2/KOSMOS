@@ -19,8 +19,11 @@ extern crate alloc;
 pub mod console;
 pub mod fs;
 pub mod memory;
+pub mod pe_loader;
 pub mod process;
 pub mod syscall;
+pub mod thunks;
+pub mod win32;
 
 
 #[global_allocator]
@@ -32,13 +35,34 @@ pub use kosmos_kernel_amd64 as arch;
 #[cfg(not(target_arch = "x86_64"))]
 compile_error!("KOSMOS currently only has an x86_64 kernel port");
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use kosmos_bootinfo::{BootInfo, MemoryKind};
-use kosmos_log::{kinfo, kprintln};
+
+/// End of the loaded kernel image, `.bss` and the kernel stack included.
+///
+/// The binary records this before it runs any Rust code; the memory manager
+/// needs it to avoid handing out frames the kernel is using.
+static IMAGE_END: AtomicU64 = AtomicU64::new(0);
+
+/// Record the end of the kernel image.  Called once from `_start`.
+pub fn set_image_end(address: u64) {
+    IMAGE_END.store(address, Ordering::Relaxed);
+}
+
+/// End of the loaded kernel image.
+pub fn image_end() -> u64 {
+    IMAGE_END.load(Ordering::Relaxed)
+}
+use alloc::string::String;
+
+use kosmos_log::{kerror, kinfo, kprintln};
 
 /// Kernel entry point, called from `_start` with a fully set up stack.
 pub fn kmain(boot_info: &'static BootInfo) -> ! {
     console::init();
 
+    kosmos_log::set_max_level(kosmos_log::Level::Debug);
     // `loglevel=debug` on the command line makes the boot verbose.
     for word in boot_info.cmdline().split_whitespace() {
         if let Some(name) = word.strip_prefix("loglevel=") {
@@ -129,19 +153,52 @@ fn report_memory(boot_info: &BootInfo) {
 /// Bridge between the architecture specific interrupt frame and the portable
 /// system call dispatcher.
 fn syscall_entry(frame: &mut arch::cpu::idt::InterruptFrame) {
+    // A Win32 thunk puts a function identifier in `rax`, well above the range
+    // KOSMOS uses for its own system calls.  Those calls need the whole register
+    // frame, because the Windows convention passes arguments in different
+    // registers and partly on the stack.
+    if thunks::is_win32_call(frame.rax) {
+        frame.rax = thunks::dispatch(frame);
+        return;
+    }
     let result = syscall::dispatch(frame.rax, frame.rdi, frame.rsi, frame.rdx);
     frame.rax = result as u64;
 }
 
-/// Load and run the first user program.
+/// Load and run the command interpreter.
+///
+/// `CMD.EXE` is a real Windows PE32+ image: it is mapped by the PE loader, its
+/// imports are bound against the Win32 subsystem, and it runs in ring 3 with
+/// the Windows x64 calling convention.  Nothing about it is special-cased.
 fn run_init() {
-    let Some(image) = fs::read_file("\\INIT.BIN") else {
-        kinfo!("no \\INIT.BIN on the volume, staying in the kernel");
+    let Some(image) = fs::read_file("\\CMD.EXE") else {
+        kinfo!("no \\CMD.EXE on the volume, staying in the kernel");
         return;
     };
-    kinfo!("running \\INIT.BIN ({} bytes)", image.len());
-    let code = process::run_image("init", &image, 0);
-    kinfo!("init finished with code {code}");
+    kinfo!("\\CMD.EXE: {} bytes", image.len());
+
+    let command_line = String::from("C:\\CMD.EXE");
+    win32::init(command_line.clone());
+    if thunks::build().is_none() {
+        kerror!("cannot build the Win32 thunk table");
+        return;
+    }
+
+    let loaded = match pe_loader::load(&image) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            kerror!("cannot load \\CMD.EXE: {error:?}");
+            return;
+        }
+    };
+
+    // The console now belongs to the program: kernel diagnostics would be
+    // interleaved with its output.  Warnings and errors still get through,
+    // because a problem the user needs to see is worth the disruption.
+    kosmos_log::set_max_level(kosmos_log::Level::Warn);
+
+    let code = process::run_image("cmd.exe", loaded.entry, loaded.base, loaded.size);
+    kinfo!("cmd.exe finished with code {code}");
 }
 
 /// Show what is on the mounted volume, and read a file back to prove the

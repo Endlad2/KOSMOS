@@ -1,0 +1,261 @@
+//! Windows ABI types.
+//!
+//! KOSMOS implements the Win32 API, so it has to speak the Windows ABI
+//! exactly: the same integer widths, the same handle representation, the same
+//! structure layouts.  Getting one of these wrong is not a style problem, it is
+//! a buffer overflow in somebody else's process, so they are spelled out here
+//! once and used everywhere.
+
+// The names in this file are the names the Windows ABI uses.  Renaming
+// `dwFileAttributes` to `dw_file_attributes` would make the code harder to
+// match against the documentation, which is the only reason the field exists.
+#![allow(non_camel_case_types)]
+#![allow(non_snake_case)]
+
+/// A Windows handle.  Zero is never a valid handle.
+pub type HANDLE = *mut core::ffi::c_void;
+/// A 32 bit unsigned integer.
+pub type DWORD = u32;
+/// A 32 bit signed integer.
+pub type LONG = i32;
+/// A 16 bit unsigned integer.
+pub type WORD = u16;
+/// A 16 bit signed integer.
+pub type SHORT = i16;
+/// A single byte.
+pub type BYTE = u8;
+/// A boolean, 32 bits wide in the Windows ABI.
+pub type BOOL = i32;
+/// A size type.
+pub type SIZE_T = usize;
+/// A pointer-sized unsigned integer.
+pub type ULONG_PTR = usize;
+/// A UTF-16 code unit.
+pub type WCHAR = u16;
+/// A pointer to UTF-16 text.
+pub type LPWSTR = *mut WCHAR;
+/// A pointer to constant UTF-16 text.
+pub type LPCWSTR = *const WCHAR;
+/// A pointer to bytes.
+pub type LPVOID = *mut core::ffi::c_void;
+/// A pointer to constant bytes.
+pub type LPCVOID = *const core::ffi::c_void;
+/// An error code.
+pub type WIN32_ERROR = u32;
+
+/// `TRUE`, as Windows spells it.
+pub const TRUE: BOOL = 1;
+/// `FALSE`, as Windows spells it.
+pub const FALSE: BOOL = 0;
+
+/// A handle to standard input.
+pub const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
+/// A handle to standard output.
+pub const STD_OUTPUT_HANDLE: DWORD = -11i32 as DWORD;
+/// A handle to standard error.
+pub const STD_ERROR_HANDLE: DWORD = -12i32 as DWORD;
+
+/// The invalid handle value.
+pub const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
+
+/// `GetLastError` codes we produce.
+pub mod error {
+    /// The operation completed successfully.
+    pub const SUCCESS: u32 = 0;
+    /// The system cannot find the file specified.
+    pub const FILE_NOT_FOUND: u32 = 2;
+    /// Access is denied.
+    pub const ACCESS_DENIED: u32 = 5;
+    /// The handle is invalid.
+    pub const INVALID_HANDLE: u32 = 6;
+    /// Not enough storage is available.
+    pub const NOT_ENOUGH_MEMORY: u32 = 8;
+    /// The parameter is incorrect.
+    pub const INVALID_PARAMETER: u32 = 87;
+    /// The filename or extension is too long.
+    pub const FILENAME_EXCED_RANGE: u32 = 206;
+    /// The system cannot find the path specified.
+    pub const PATH_NOT_FOUND: u32 = 3;
+    /// There are no more files.
+    pub const NO_MORE_FILES: u32 = 18;
+    /// The process cannot access the file because it is being used by another
+    /// process.
+    pub const SHARING_VIOLATION: u32 = 32;
+    /// This function is not implemented.
+    pub const NOT_IMPLEMENTED: u32 = 120;
+    /// The parameter is incorrect (alias used by some callers).
+    pub const INVALID_HANDLE_VALUE_ERROR: u32 = 6;
+}
+
+/// The `WIN32_FIND_DATAW` structure returned by `FindFirstFileW`.
+///
+/// The layout is fixed by the ABI and must not be reordered.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WIN32_FIND_DATAW {
+    pub dwFileAttributes: DWORD,
+    pub ftCreationTime: FILETIME,
+    pub ftLastAccessTime: FILETIME,
+    pub ftLastWriteTime: FILETIME,
+    pub nFileSizeHigh: DWORD,
+    pub nFileSizeLow: DWORD,
+    pub dwReserved0: DWORD,
+    pub dwReserved1: DWORD,
+    pub cFileName: [WCHAR; 260],
+    pub cAlternateFileName: [WCHAR; 14],
+}
+
+impl WIN32_FIND_DATAW {
+    pub const fn zeroed() -> Self {
+        Self {
+            dwFileAttributes: 0,
+            ftCreationTime: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
+            ftLastAccessTime: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
+            ftLastWriteTime: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
+            nFileSizeHigh: 0,
+            nFileSizeLow: 0,
+            dwReserved0: 0,
+            dwReserved1: 0,
+            cFileName: [0; 260],
+            cAlternateFileName: [0; 14],
+        }
+    }
+}
+
+/// A 64 bit timestamp, in 100 nanosecond units since 1601.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FILETIME {
+    pub dwLowDateTime: DWORD,
+    pub dwHighDateTime: DWORD,
+}
+
+/// File attributes.
+pub mod attributes {
+    /// The entry is read only.
+    pub const READONLY: u32 = 0x01;
+    /// The entry is hidden.
+    pub const HIDDEN: u32 = 0x02;
+    /// The entry is a system file.
+    pub const SYSTEM: u32 = 0x04;
+    /// The entry is a directory.
+    pub const DIRECTORY: u32 = 0x10;
+    /// The entry is a normal file.
+    pub const NORMAL: u32 = 0x80;
+    /// A wildcard that matches everything.
+    pub const ALL: u32 = 0xFFFF_FFFF;
+}
+
+/// Access rights used by `CreateFileW`.
+pub mod access {
+    /// Read access.
+    pub const GENERIC_READ: u32 = 0x8000_0000;
+    /// Write access.
+    pub const GENERIC_WRITE: u32 = 0x4000_0000;
+    /// Read and write access.
+    pub const GENERIC_READ_WRITE: u32 = GENERIC_READ | GENERIC_WRITE;
+}
+
+/// Disposition values used by `CreateFileW`.
+pub mod disposition {
+    /// Open an existing file, failing when it does not exist.
+    pub const OPEN_EXISTING: u32 = 3;
+    /// Create a new file, failing when it already exists.
+    pub const CREATE_NEW: u32 = 1;
+    /// Create a file, overwriting an existing one.
+    pub const CREATE_ALWAYS: u32 = 2;
+    /// Open a file, creating it when it does not exist.
+    pub const OPEN_ALWAYS: u32 = 4;
+    /// Truncate an existing file.
+    pub const TRUNCATE_EXISTING: u32 = 5;
+}
+
+/// Convert a NUL terminated UTF-16 string into UTF-8 in `buffer`.
+///
+/// Returns the number of bytes written, or `None` when the buffer is too small
+/// or the string is not valid UTF-16.
+pub fn wide_to_utf8(wide: &[WCHAR], buffer: &mut [u8]) -> Option<usize> {
+    let mut written = 0usize;
+    let mut index = 0usize;
+    while index < wide.len() {
+        let unit = wide[index];
+        if unit == 0 {
+            break;
+        }
+        let (character, consumed) = if (0xD800..0xDC00).contains(&unit) {
+            // High surrogate: must be followed by a low surrogate.
+            let low = *wide.get(index + 1)?;
+            if !(0xDC00..0xE000).contains(&low) {
+                return None;
+            }
+            let value = 0x1_0000
+                + ((u32::from(unit) - 0xD800) << 10)
+                + (u32::from(low) - 0xDC00);
+            (char::from_u32(value)?, 2)
+        } else {
+            (char::from_u32(u32::from(unit))?, 1)
+        };
+
+        let mut encoded = [0u8; 4];
+        let text = character.encode_utf8(&mut encoded);
+        if written + text.len() > buffer.len() {
+            return None;
+        }
+        buffer[written..written + text.len()].copy_from_slice(text.as_bytes());
+        written += text.len();
+        index += consumed;
+    }
+    Some(written)
+}
+
+/// Length of a NUL terminated UTF-16 string.
+pub fn wide_len(wide: &[WCHAR]) -> usize {
+    wide.iter().position(|&unit| unit == 0).unwrap_or(wide.len())
+}
+
+/// Copy a UTF-8 string into `wide` as UTF-16, NUL terminated.
+///
+/// Returns the number of code units written, excluding the terminator, or
+/// `None` when the string does not fit.
+pub fn utf8_to_wide(text: &str, wide: &mut [WCHAR]) -> Option<usize> {
+    let mut written = 0usize;
+    for character in text.chars() {
+        let mut encoded = [0u16; 2];
+        let units = character.encode_utf16(&mut encoded);
+        if written + units.len() >= wide.len() {
+            return None;
+        }
+        for &unit in units.iter() {
+            wide[written] = unit;
+            written += 1;
+        }
+    }
+    wide[written] = 0;
+    Some(written)
+}
+
+/// A cell position: the column in the low word, the row in the high word.
+pub type COORD = DWORD;
+
+/// The console screen buffer description.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CONSOLE_SCREEN_BUFFER_INFO {
+    /// Buffer size: columns in the low word, rows in the high word.
+    pub dwSize: DWORD,
+    /// Cursor position.
+    pub dwCursorPosition: COORD,
+    /// Attributes used by `WriteConsole`.
+    pub wAttributes: WORD,
+    /// Visible window, in buffer coordinates.
+    pub srWindow: DWORD,
+    /// Largest window size the console allows.
+    pub dwMaximumWindowSize: DWORD,
+}
+
+impl CONSOLE_SCREEN_BUFFER_INFO {
+    /// A structure with every field zero.
+    pub const fn zeroed() -> Self {
+        Self { dwSize: 0, dwCursorPosition: 0, wAttributes: 0, srWindow: 0, dwMaximumWindowSize: 0 }
+    }
+}

@@ -13,6 +13,8 @@ kosmos-port-io.workspace = true
 kosmos-ata.workspace = true
 kosmos-block.workspace = true
 kosmos-fat.workspace = true
+kosmos-pe.workspace = true
+kosmos-win32.workspace = true
 kosmos-kernel-amd64 = { path = "amd64" }
 
 [features]
