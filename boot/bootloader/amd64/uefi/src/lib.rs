@@ -41,6 +41,15 @@ const KERNEL_MAX_SIZE: usize = 32 * 1024 * 1024;
 /// Page size assumed throughout the loader.
 const PAGE_SIZE: usize = 4096;
 
+/// Size of the identity map the loader installs: 4 GiB of 2 MiB pages.
+const IDENTITY_MAP_END: u64 = 0x1_0000_0000;
+/// Pages needed for PML4 + PDPT + four page directories.
+const PAGE_TABLE_PAGES: usize = 6;
+
+/// Physical address of our own page table root, filled in by
+/// [`build_identity_map`] and used by [`install_kernel`].
+static mut PAGE_TABLE_ROOT: u64 = 0;
+
 /// The one and only boot information block.
 static mut BOOT_INFO: BootInfo = BootInfo::empty();
 /// Serial console, kept alive for the whole run.
@@ -84,6 +93,8 @@ pub fn boot() -> &'static BootInfo {
     let rsdp = find_rsdp();
     kinfo!("boot info block at {:#x}", core::ptr::addr_of!(BOOT_INFO) as u64);
     let staged = stage_kernel(framebuffer, rsdp);
+
+    build_identity_map();
 
     // --- leave boot services ---------------------------------------------
     // SAFETY: every protocol reference is dropped by now; only plain physical
@@ -207,6 +218,83 @@ fn open_boot_volume() -> boot::ScopedProtocol<SimpleFileSystem> {
     fatal()
 }
 
+/// Build an identity map for the first 4 GiB and remember its root.
+///
+/// The kernel cannot run on the firmware's page tables: they map whatever the
+/// firmware happened to need, which is not the flat map of physical memory the
+/// kernel assumes.  Building our own map here also means the BIOS and UEFI paths
+/// hand the kernel an identical address space.
+///
+/// The tables are allocated with boot services and therefore survive
+/// `exit_boot_services`; the new map covers all of low memory, so the tables
+/// themselves stay reachable after the switch.
+fn build_identity_map() {
+    let pages = match boot::allocate_pages(
+        AllocateType::AnyPages,
+        MemoryType::LOADER_DATA,
+        PAGE_TABLE_PAGES,
+    ) {
+        Ok(pointer) => pointer.as_ptr() as u64,
+        Err(err) => {
+            kerror!("cannot allocate page tables: {:?}", err);
+            fatal();
+        }
+    };
+    if pages + (PAGE_TABLE_PAGES as u64) * 4096 > IDENTITY_MAP_END {
+        kerror!("page tables at {pages:#x} are outside the map they describe");
+        fatal();
+    }
+
+    // SAFETY: the pages were just allocated and are ours; the new map covers
+    // them because they are below IDENTITY_MAP_END.
+    unsafe {
+        let base = pages as *mut u64;
+        core::ptr::write_bytes(base as *mut u8, 0, PAGE_TABLE_PAGES * PAGE_SIZE);
+
+        let pml4 = pages;
+        let pdpt = pages + PAGE_SIZE as u64;
+        let pd_base = pages + 2 * PAGE_SIZE as u64;
+
+        let entries = |address: u64| address as *mut u64;
+
+        // PML4[0] -> PDPT
+        *entries(pml4) = pdpt | FLAG_PRESENT | FLAG_WRITABLE;
+
+        // Four page directories, one per GiB.
+        for index in 0..4u64 {
+            *entries(pdpt + index * 8) = (pd_base + index * PAGE_SIZE as u64) | FLAG_PRESENT | FLAG_WRITABLE;
+
+            let pd = entries(pd_base + index * PAGE_SIZE as u64);
+            for entry in 0..512u64 {
+                let address = index * 0x4000_0000 + entry * 0x20_0000;
+                *pd.add(entry as usize) = address | FLAG_PRESENT | FLAG_WRITABLE | FLAG_HUGE;
+            }
+        }
+
+        PAGE_TABLE_ROOT = pml4;
+    }
+    kinfo!("identity map at {pages:#x} for {:#x} bytes", IDENTITY_MAP_END);
+}
+
+/// Page table flags.
+const FLAG_PRESENT: u64 = 1 << 0;
+const FLAG_WRITABLE: u64 = 1 << 1;
+const FLAG_HUGE: u64 = 1 << 7;
+
+/// Switch to our own page tables.
+///
+/// # Safety
+/// [`build_identity_map`] must have run, and the map it built must cover every
+/// address the loader still uses.
+unsafe fn switch_to_identity_map() {
+    let root = *core::ptr::addr_of!(PAGE_TABLE_ROOT);
+    if root == 0 {
+        kerror!("no page tables to switch to");
+        fatal();
+    }
+    core::arch::asm!("mov cr3, {root}", root = in(reg) root, options(nostack));
+}
+
 /// Copy the staged kernel image to its link address.
 ///
 /// This has to happen *after* `exit_boot_services`: until then the firmware may
@@ -254,7 +342,10 @@ fn install_kernel(staged: &Staged, memory_map: &MemoryMapOwned) {
         );
     }
     kinfo!("kernel installed at {:#x} ({} bytes)", KERNEL_LOAD_ADDR, staged.size);
-    kinfo!("boot info block at {:#x}", core::ptr::addr_of!(BOOT_INFO) as u64);
+
+    // SAFETY: the map covers the loader, the kernel and all of low memory.
+    unsafe { switch_to_identity_map() };
+    kinfo!("switched to the kernel page tables");
 }
 
 /// Translate the UEFI memory map into a [`BootInfo`].

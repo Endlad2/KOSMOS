@@ -117,15 +117,18 @@ pub fn interrupts_disable() -> bool {
     let flags: u64;
     // SAFETY: reading RFLAGS and clearing IF is always allowed in ring 0.
     unsafe {
-        asm!("pushfq; pop {}", out(reg) flags, options(nomem, preserves_flags));
-        asm!("cli", options(nomem, nostack, preserves_flags));
+        asm!("pushfq; pop {}", out(reg) flags, options(preserves_flags));
+        asm!("cli", options(nostack, preserves_flags));
     }
     flags & (1 << 9) != 0
 }
 
 /// Halt the CPU until the next interrupt arrives.
+///
+/// Deliberately not `options(nomem)`: an interrupt handler may change any
+/// memory, and the compiler has to know that.
 #[inline]
 pub fn halt() {
     // SAFETY: `hlt` in ring 0 is fine.
-    unsafe { asm!("hlt", options(nomem, nostack)) }
+    unsafe { asm!("hlt", options(nostack)) }
 }

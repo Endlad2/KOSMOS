@@ -36,6 +36,14 @@ pub fn init(boot_info: &BootInfo) -> Option<&'static fb::FramebufferConsole> {
     None
 }
 
+/// Install the system call handler.
+///
+/// The architecture crate owns the trap, the portable kernel owns the policy:
+/// this is the one line that connects them.
+pub fn install_syscall_handler(handler: fn(&mut cpu::idt::InterruptFrame)) {
+    cpu::syscall::install(handler);
+}
+
 /// Enable interrupts and return the frequency of the system timer.
 pub fn start_interrupts() {
     // SAFETY: the IDT is loaded and every unmasked line has a handler.

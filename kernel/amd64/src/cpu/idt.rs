@@ -276,6 +276,12 @@ isr47:
     push 47
     jmp isr_common
 
+.global isr128
+isr128:
+    push 0
+    push 128
+    jmp isr_common
+
 .global isr_default
 isr_default:
     push 0
@@ -328,6 +334,8 @@ isr_common:
 );
 
 extern "C" {
+    /// System call stub: a normal interrupt stub, but reachable from ring 3.
+    fn isr128();
     fn isr0();
     fn isr1();
     fn isr2();
@@ -397,6 +405,16 @@ impl IdtEntry {
         Self { offset_low: 0, selector: 0, ist: 0, attributes: 0, offset_mid: 0, offset_high: 0, reserved: 0 }
     }
 
+    /// Build an interrupt gate that user code may invoke with `int`.
+    ///
+    /// Only the system call vector uses this: every other gate stays at DPL 0,
+    /// so a stray `int` from ring 3 faults instead of entering the kernel.
+    fn user_gate(handler: u64, selector: u16) -> Self {
+        let mut entry = Self::interrupt_gate(handler, selector);
+        entry.attributes = 0xEE; // present, DPL 3, 32 bit interrupt gate
+        entry
+    }
+
     /// Build an interrupt gate: DPL 0, clears the interrupt flag on entry.
     fn interrupt_gate(handler: u64, selector: u16) -> Self {
         Self {
@@ -431,6 +449,10 @@ pub static INTERRUPTS: AtomicU64 = AtomicU64::new(0);
 pub fn init() {
     let table: &mut [IdtEntry; 256] = unsafe { &mut *core::ptr::addr_of_mut!(IDT) };
     for (vector, entry) in table.iter_mut().enumerate() {
+        if vector as u64 == crate::cpu::syscall::VECTOR {
+            *entry = IdtEntry::user_gate(isr128 as *const () as u64, 0x08);
+            continue;
+        }
         let handler = if vector < 48 {
             let handlers = [
         isr0 as *const () as u64,
@@ -553,6 +575,9 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
             }
             crate::cpu::irq::handle(irq);
             pic::end_of_interrupt(irq);
+        }
+        vector if vector as u64 == crate::cpu::syscall::VECTOR => {
+            crate::cpu::syscall::dispatch(frame);
         }
         0..=31 => {
             let (short, long) = exception_name(frame.vector).unwrap_or(("exception", ""));

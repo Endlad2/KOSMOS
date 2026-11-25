@@ -1,14 +1,22 @@
-//! Disk and file system bring-up.
+//! Volumes and the namespace.
 //!
-//! Finds the ATA disks the machine has, mounts the first FAT32 volume it can
-//! find and exposes it to the rest of the kernel.  This is what the loader and
-//! later the Win32 subsystem read their files from.
+//! KOSMOS mounts every FAT32 volume it finds.  A path such as `\SYSTEM32\CMD.EXE`
+//! is resolved by asking each volume in turn, which is what makes the same
+//! system image work no matter which disk the firmware booted from: the BIOS
+//! loader reads its kernel from the raw first disk, the UEFI loader from a FAT
+//! partition, and the data volume may be either of them.
+//!
+//! Volumes are ordered by preference: a volume that contains [`BOOT_MARKER`] is
+//! searched first, because that is the volume the system was installed on.
 
 use alloc::vec::Vec;
 
 use kosmos_ata::AtaDrive;
 use kosmos_fat::{DirEntry, Fat32};
 use kosmos_log::{kinfo, kwarn};
+
+/// A file that marks the volume the system was installed on.
+pub const BOOT_MARKER: &str = "\\INIT.BIN";
 
 /// A mounted volume.
 pub struct Volume {
@@ -18,10 +26,10 @@ pub struct Volume {
     pub disk: usize,
 }
 
-/// The boot volume, if one was found.
-static mut VOLUME: Option<Volume> = None;
+/// Every mounted volume, in search order.
+static mut VOLUMES: Vec<Volume> = Vec::new();
 
-/// Probe the disks and mount the first FAT32 volume.
+/// Probe the disks and mount every FAT32 volume.
 pub fn init() {
     let disks = AtaDrive::probe_all();
     let count = disks.iter().flatten().count();
@@ -43,23 +51,53 @@ pub fn init() {
                 );
                 // SAFETY: single threaded boot.
                 unsafe {
-                    VOLUME = Some(Volume { file_system, disk: index });
+                    (*core::ptr::addr_of_mut!(VOLUMES)).push(Volume { file_system, disk: index });
                 }
-                return;
             }
             Err(error) => {
                 kwarn!("  disk {index}: not a FAT32 volume ({error:?})");
             }
         }
     }
-    kwarn!("no FAT32 volume found");
+
+    if unsafe { (*core::ptr::addr_of!(VOLUMES)).is_empty() } {
+        kwarn!("no FAT32 volume found");
+        return;
+    }
+    prefer_boot_volume();
 }
 
-/// Run `f` with the mounted volume, if there is one.
-pub fn with_volume<R>(f: impl FnOnce(&mut Volume) -> R) -> Option<R> {
-    // SAFETY: the volume is installed once during boot and only ever borrowed
+/// Move the volume that holds the boot marker to the front of the list.
+fn prefer_boot_volume() {
+    // SAFETY: single threaded boot.
+    let volumes = unsafe { &mut *core::ptr::addr_of_mut!(VOLUMES) };
+    let position = volumes
+        .iter_mut()
+        .position(|volume| volume.file_system.lookup(BOOT_MARKER).is_ok());
+    if let Some(position) = position {
+        if position != 0 {
+            volumes.swap(0, position);
+        }
+        kinfo!("boot volume is disk {}", volumes[0].disk);
+    }
+}
+
+/// Run `f` with every mounted volume until one returns `Some`.
+pub fn with_volume<R>(mut f: impl FnMut(&mut Volume) -> Option<R>) -> Option<R> {
+    // SAFETY: the volumes are installed once during boot and only borrowed
     // mutably here, from a single thread.
-    unsafe { (*core::ptr::addr_of_mut!(VOLUME)).as_mut().map(f) }
+    let volumes = unsafe { &mut *core::ptr::addr_of_mut!(VOLUMES) };
+    for volume in volumes.iter_mut() {
+        if let Some(result) = f(volume) {
+            return Some(result);
+        }
+    }
+    None
+}
+
+/// Look up a path on the first volume that has it.
+pub fn lookup(path: &str) -> Option<DirEntry> {
+    with_volume(|volume| volume.file_system.lookup(path).ok())
 }
 
 /// List a directory, returning its entries.
@@ -70,13 +108,15 @@ pub fn list_directory(path: &str) -> Option<Vec<DirEntry>> {
             return None;
         }
         let mut entries = Vec::new();
-        let result = volume.file_system.read_dir(entry.cluster, |entry| {
-            entries.push(*entry);
-            true
-        });
-        result.ok().map(|_| entries)
+        volume
+            .file_system
+            .read_dir(entry.cluster, |entry| {
+                entries.push(*entry);
+                true
+            })
+            .ok()?;
+        Some(entries)
     })
-    .flatten()
 }
 
 /// Read a whole file into memory.
@@ -88,5 +128,4 @@ pub fn read_file(path: &str) -> Option<Vec<u8>> {
         buffer.truncate(read);
         Some(buffer)
     })
-    .flatten()
 }

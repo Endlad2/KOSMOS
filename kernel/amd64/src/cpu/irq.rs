@@ -104,6 +104,14 @@ fn keyboard() {
     if ch == 0 {
         return;
     }
+    // Echo printable characters and newlines: the console has no line
+    // discipline of its own yet, and a user typing into a program needs to see
+    // what they typed.
+    if ch >= 0x20 || ch == b'\n' {
+        let text = [ch];
+        kosmos_log::write_bytes(&text);
+    }
+
     // SAFETY: single producer (this IRQ) and single consumer (the console).
     unsafe {
         let state = &mut *KEYBOARD.0.get();

@@ -1,0 +1,8 @@
+[package]
+name = "kosmos-syscall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "User space side of the KOSMOS system call interface"
+
+[dependencies]

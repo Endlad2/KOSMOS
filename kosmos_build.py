@@ -380,6 +380,7 @@ def build_bios() -> Path:
     kernel_sectors = (len(kernel_bytes) + SECTOR - 1) // SECTOR if kernel_bytes else 0
     kernel_lba = 1 + stage2_sectors
 
+    build_userspace()
     build_data_disk()
     stage1 = build_stage1(len(stage2), kernel_lba, kernel_sectors, len(kernel_bytes))
 
@@ -449,8 +450,39 @@ def build_uefi() -> Path:
     mmd(image, "EFI/KOSMOS")
     mcopy(image, loader, ESP_LOADER_PATH)
     mcopy(image, kernel, ESP_KERNEL_PATH)
+
+    # Some firmware does not add a removable path to its boot order.  A
+    # `startup.nsh` makes the EFI shell start us instead, which works
+    # everywhere and costs 40 bytes.
+    startup = BUILD / "uefi/startup.nsh"
+    startup.write_text("@echo -off\r\nfs0:\\EFI\\BOOT\\BOOTX64.EFI\r\n")
+    mcopy(image, startup, "startup.nsh")
     log(f"{image.name}: {UEFI_IMAGE_SIZE // (1024 * 1024)} MiB FAT32 with {ESP_LOADER_PATH}")
     return image
+
+
+def build_userspace() -> Path:
+    """Build the user space programs and stage them for the data volume."""
+    step("User space")
+    cargo(
+        [
+            "build",
+            "--target",
+            "x86_64-unknown-none",
+            "--package",
+            "kosmos-init",
+            "--features",
+            "user-bin",
+            "--bin",
+            "init",
+        ]
+    )
+    elf = artifact("init")
+    out = BUILD / "userspace/INIT.BIN"
+    elf_to_bin(elf, out)
+    if not CTX.dry_run:
+        log(f"INIT.BIN: {out.stat().st_size} bytes")
+    return out
 
 
 def build_data_disk() -> Path:
@@ -472,6 +504,11 @@ def build_data_disk() -> Path:
 
     run([tool("mkfs.vfat", Path("/usr/sbin/mkfs.vfat"), Path("/sbin/mkfs.vfat")),
          "-F", "32", "-n", "KOSMOS", str(image)])
+
+    # User space programs are staged next to the data files.
+    init = BUILD / "userspace/INIT.BIN"
+    if init.is_file():
+        mcopy(image, init, "INIT.BIN")
 
     copied = 0
     if DATA_DIR.is_dir():
@@ -524,7 +561,10 @@ def run_qemu(
         qemu(),
         "-m", "256M",
         "-smp", "1",
-        "-machine", "q35" if uefi else "pc",
+        # The `pc` machine has the legacy IDE controller our ATA driver speaks
+        # to; `q35` only has AHCI.  Both firmware paths therefore use `pc` until
+        # KOSMOS grows an AHCI driver.
+        "-machine", "pc",
         "-drive", f"format=raw,file={image}",
         "-serial", "stdio" if not display else "mon:stdio",
         "-no-reboot",

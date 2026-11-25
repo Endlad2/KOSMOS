@@ -9,12 +9,30 @@
 
 [workspace]
 resolver = "2"
+# `cargo build` at the root builds the portable crates only: the bare metal
+# binaries need a cross target and are driven by ./kosmos_build.py.
+default-members = [
+    "lib/bootinfo",
+    "lib/kosmos-log",
+    "lib/kosmos-font",
+    "lib/kosmos-port-io",
+    "lib/kosmos-serial",
+    "lib/kosmos-ata",
+    "lib/kosmos-block",
+    "lib/kosmos-fat",
+    "lib/kosmos-syscall",
+    "boot/bootloader/amd64/bios",
+    "boot/bootloader/amd64/uefi",
+    "kernel/amd64",
+]
 members = [
     "lib/bootinfo",
     "lib/kosmos-log",
     "lib/kosmos-ata",
     "lib/kosmos-block",
     "lib/kosmos-fat",
+    "lib/kosmos-syscall",
+    "userspace/init",
     "lib/kosmos-font",
     "lib/kosmos-port-io",
     "lib/kosmos-serial",

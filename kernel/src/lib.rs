@@ -19,6 +19,8 @@ extern crate alloc;
 pub mod console;
 pub mod fs;
 pub mod memory;
+pub mod process;
+pub mod syscall;
 
 
 #[global_allocator]
@@ -81,9 +83,14 @@ pub fn kmain(boot_info: &'static BootInfo) -> ! {
     fs::init();
     list_root();
 
+    arch::install_syscall_handler(syscall_entry);
+
     arch::start_interrupts();
     kinfo!("interrupts enabled");
 
+    run_init();
+
+    kinfo!("nothing left to run, halting");
     idle_loop()
 }
 
@@ -117,6 +124,24 @@ fn report_memory(boot_info: &BootInfo) {
     for (base, len) in largest.iter().filter(|(_, len)| *len != 0) {
         kinfo!("  {:#012x}..{:#012x} Usable", base, base + len);
     }
+}
+
+/// Bridge between the architecture specific interrupt frame and the portable
+/// system call dispatcher.
+fn syscall_entry(frame: &mut arch::cpu::idt::InterruptFrame) {
+    let result = syscall::dispatch(frame.rax, frame.rdi, frame.rsi, frame.rdx);
+    frame.rax = result as u64;
+}
+
+/// Load and run the first user program.
+fn run_init() {
+    let Some(image) = fs::read_file("\\INIT.BIN") else {
+        kinfo!("no \\INIT.BIN on the volume, staying in the kernel");
+        return;
+    };
+    kinfo!("running \\INIT.BIN ({} bytes)", image.len());
+    let code = process::run_image("init", &image, 0);
+    kinfo!("init finished with code {code}");
 }
 
 /// Show what is on the mounted volume, and read a file back to prove the

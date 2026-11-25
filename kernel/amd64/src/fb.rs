@@ -281,6 +281,13 @@ impl FramebufferConsole {
         unsafe { self.state() }.foreground = colour;
     }
 
+    /// Current cursor position, in cells.
+    pub fn cursor(&self) -> (usize, usize) {
+        // SAFETY: see `state`.
+        let state = unsafe { self.state() };
+        (state.cursor_x, state.cursor_y)
+    }
+
     /// Number of text columns.
     pub fn columns(&self) -> usize {
         self.columns

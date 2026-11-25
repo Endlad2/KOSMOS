@@ -8,14 +8,17 @@
 //! Layout of a KOSMOS address space:
 //!
 //! ```text
-//! 0x0000_0000_0000_0000 .. 0x0000_0000_0010_0000   firmware, unused
-//! 0x0000_0000_0020_0000 .. kernel image
-//! 0x0000_0000_...        .. physical memory, identity mapped (2 MiB pages)
-//! 0x0000_0000_8000_0000 .. user space (per process)
+//! 0x0000_0000_0000_0000 .. 0x0000_0001_0000_0000   identity map (2 MiB pages)
+//!     0x0000_0000_0020_0000 .. the kernel image
+//! 0x0000_0001_0000_0000 .. 0x0000_0001_1000_0000   kernel heap
+//! 0x0000_0002_0000_0000 .. 0x0000_0002_8000_0000   user space
 //! ```
 //!
 //! Physical memory is mapped with 2 MiB pages, which keeps the tables tiny:
-//! 4 GiB needs one page directory of 512 entries.
+//! 4 GiB needs one page directory of 512 entries.  User space lives *outside*
+//! that identity map on purpose, so mapping a user page can never collide with
+//! a huge page that already covers physical memory; when it does have to split
+//! a huge page, [`split_huge_page`] does it properly.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -133,11 +136,15 @@ fn entry_for(root: u64, address: u64, create: bool) -> Option<&'static mut u64> 
             // user mappings below them can be too; the leaf decides the actual
             // permissions.
             *entry = next | FLAG_PRESENT | FLAG_WRITABLE | FLAG_USER;
-        } else if *entry & FLAG_HUGE != 0 && level < 2 {
-            // A huge page already covers this range; callers that need finer
-            // granularity have to split it, which we do not do yet.
-            kwarn!("address {address:#x} is already covered by a huge page");
-            return None;
+        } else if *entry & FLAG_HUGE != 0 {
+            // A huge page already covers this range.  Replace it with a real
+            // page table so the caller can map inside it.
+            if !create {
+                return None;
+            }
+            if !split_huge_page(entry, level) {
+                return None;
+            }
         }
         table = *entry & ADDRESS_MASK;
     }
@@ -145,6 +152,60 @@ fn entry_for(root: u64, address: u64, create: bool) -> Option<&'static mut u64> 
     // SAFETY: see above.
     let entries = unsafe { core::slice::from_raw_parts_mut(table as *mut u64, 512) };
     Some(&mut entries[indices[3]])
+}
+
+/// Replace a huge page entry with a page table that maps the same memory in
+/// 4 KiB pieces.
+///
+/// `entry` is a page directory entry carrying [`FLAG_HUGE`]; after this call it
+/// points at a freshly allocated page table instead.
+fn split_huge_page(entry: &mut u64, level: usize) -> bool {
+    // Only a page directory entry can describe a 2 MiB page.
+    if level != 2 {
+        kwarn!("cannot split a huge page at level {level}");
+        return false;
+    }
+    let Some(table) = new_table() else {
+        kwarn!("cannot allocate a page table to split a huge page");
+        return false;
+    };
+
+    let base = *entry & ADDRESS_MASK & !(HUGE_PAGE_SIZE - 1);
+    let flags = *entry & !ADDRESS_MASK & !FLAG_HUGE;
+    // SAFETY: `table` is a fresh, zeroed, identity mapped page table.
+    let entries = unsafe { core::slice::from_raw_parts_mut(table as *mut u64, 512) };
+    for (index, slot) in entries.iter_mut().enumerate() {
+        *slot = (base + index as u64 * PAGE_SIZE) | flags | FLAG_PRESENT;
+    }
+    *entry = table | FLAG_PRESENT | FLAG_WRITABLE | FLAG_USER;
+    true
+}
+
+/// Set [`FLAG_USER`] and [`FLAG_WRITABLE`] on every intermediate entry that
+/// leads to `address`.
+///
+/// The CPU checks the permission bits at *every* level of the walk, not just at
+/// the leaf: a user page under a supervisor-only page directory entry is still
+/// unreachable from ring 3.  The identity map the boot loader builds is
+/// supervisor-only throughout, which is exactly right for kernel memory and
+/// exactly wrong for a user mapping that happens to share a top level entry.
+fn mark_user_path(root: u64, address: u64) {
+    let indices = [
+        ((address >> 39) & 0x1FF) as usize,
+        ((address >> 30) & 0x1FF) as usize,
+        ((address >> 21) & 0x1FF) as usize,
+    ];
+    let mut table = root;
+    for index in indices {
+        // SAFETY: `table` is an identity mapped page table.
+        let entries = unsafe { core::slice::from_raw_parts_mut(table as *mut u64, 512) };
+        let entry = &mut entries[index];
+        if *entry & FLAG_PRESENT == 0 {
+            return;
+        }
+        *entry |= FLAG_USER | FLAG_WRITABLE;
+        table = *entry & ADDRESS_MASK;
+    }
 }
 
 /// Map one 4 KiB page in the current address space.
@@ -156,6 +217,9 @@ pub unsafe fn map_page(virtual_address: u64, physical_address: u64, flags: u64) 
     let root = kernel_root();
     match entry_for(root, virtual_address, true) {
         Some(entry) => {
+            if flags & FLAG_USER != 0 {
+                mark_user_path(root, virtual_address);
+            }
             *entry = (physical_address & ADDRESS_MASK) | (flags & !FLAG_HUGE) | FLAG_PRESENT;
             flush_page(virtual_address);
             true

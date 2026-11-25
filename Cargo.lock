@@ -89,6 +89,13 @@ name = "kosmos-font"
 version = "0.1.0"
 
 [[package]]
+name = "kosmos-init"
+version = "0.1.0"
+dependencies = [
+ "kosmos-syscall",
+]
+
+[[package]]
 name = "kosmos-kernel"
 version = "0.1.0"
 dependencies = [
@@ -127,6 +134,10 @@ dependencies = [
  "kosmos-log",
  "kosmos-port-io",
 ]
+
+[[package]]
+name = "kosmos-syscall"
+version = "0.1.0"
 
 [[package]]
 name = "log"

@@ -1,0 +1,22 @@
+[package]
+name = "kosmos-init"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The first KOSMOS user program: proves ring 3 and the system call interface"
+
+[dependencies]
+kosmos-syscall = { path = "../../lib/kosmos-syscall" }
+
+[features]
+# Enabled by kosmos_build.py.  A user program only makes sense for the bare
+# metal target: on the host there is no kernel to call into, and the image would
+# clash with the host's own `_start`.
+user-bin = []
+
+[[bin]]
+name = "init"
+path = "src/main.rs"
+required-features = ["user-bin"]
+test = false
+bench = false
