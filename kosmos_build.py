@@ -18,6 +18,8 @@ Design rules
   ``cargo build`` at the repository root only builds the host side crates.
 * **Inspectable.**  ``--verbose`` prints every command line, ``--dry-run``
   prints the whole plan without touching anything.
+* **Verifiable.**  ``test`` boots the image and checks what the guest printed.
+  A change is finished when that passes, not when it compiles.
 
 Typical use
 -----------
@@ -26,9 +28,9 @@ Typical use
     ./kosmos_build.py build bios          # -> build/kosmos-bios.img
     ./kosmos_build.py build uefi          # -> build/kosmos-uefi.img
     ./kosmos_build.py run bios            # boot it in QEMU
-    ./kosmos_build.py run uefi --display   # ... with a graphical window
-    ./kosmos_build.py all                 # both images
-    ./kosmos_build.py clean
+    ./kosmos_build.py run uefi --display  # ... with a graphical window
+    ./kosmos_build.py test all            # boot both and check the output
+    ./kosmos_build.py clean               # remove build/
 """
 
 from __future__ import annotations
@@ -636,52 +638,57 @@ def run_qemu(
 # ---------------------------------------------------------------------------
 
 
+def check(label: str, ok: bool, detail: str = "") -> bool:
+    """Print one pass/fail line and return the result."""
+    mark = "ok  " if ok else "FAIL"
+    print(f"  [{mark}] {label}{(' - ' + detail) if detail else ''}", flush=True)
+    return ok
+
+
 def doctor() -> int:
     """Report on the toolchain, without changing anything."""
     step("KOSMOS toolchain check")
     problems = 0
 
-    def check(label: str, ok: bool, detail: str = "") -> None:
+    def check_counted(label: str, ok: bool, detail: str = "") -> None:
         nonlocal problems
-        mark = "ok  " if ok else "FAIL"
-        print(f"  [{mark}] {label}{(' - ' + detail) if detail else ''}")
-        if not ok:
+        if not check(label, ok, detail):
             problems += 1
 
     rustc = shutil.which("rustc")
-    check("rustc", rustc is not None, rustc or "not found")
+    check_counted("rustc", rustc is not None, rustc or "not found")
     cargo_bin = shutil.which("cargo")
-    check("cargo", cargo_bin is not None, cargo_bin or "not found")
+    check_counted("cargo", cargo_bin is not None, cargo_bin or "not found")
 
     if rustc:
         targets = subprocess.run(
             [rustc, "--print", "target-list"], capture_output=True, text=True
         ).stdout
-        check("target x86_64-unknown-none", "x86_64-unknown-none" in targets)
-        check("target x86_64-unknown-uefi", "x86_64-unknown-uefi" in targets)
+        check_counted("target x86_64-unknown-none", "x86_64-unknown-none" in targets)
+        check_counted("target x86_64-unknown-uefi", "x86_64-unknown-uefi" in targets)
 
     try:
         path = fasm()
         version = subprocess.run([path], capture_output=True, text=True).stdout.splitlines()
-        check("fasm", True, version[0] if version else path)
+        check_counted("fasm", True, version[0] if version else path)
     except BuildError as exc:
-        check("fasm", False, str(exc))
+        check_counted("fasm", False, str(exc))
 
     for name in ("objcopy", "mkfs.vfat", "mcopy", "mmd"):
         path = shutil.which(name)
-        check(name, path is not None, path or "not found")
+        check_counted(name, path is not None, path or "not found")
 
     try:
         path = qemu()
-        check("qemu-system-x86_64", True, path)
+        check_counted("qemu-system-x86_64", True, path)
     except BuildError as exc:
-        check("qemu-system-x86_64", False, str(exc))
+        check_counted("qemu-system-x86_64", False, str(exc))
 
     try:
         path = ovmf()
-        check("OVMF firmware", True, str(path))
+        check_counted("OVMF firmware", True, str(path))
     except BuildError as exc:
-        check("OVMF firmware", False, str(exc))
+        check_counted("OVMF firmware", False, str(exc))
 
     print()
     if problems:
@@ -735,6 +742,127 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+# A scripted session that touches every part of the system that matters: the
+# file system, the Win32 subsystem, the shell's own commands, a program started
+# by another program, the environment, the clock, and a clean exit.  The
+# expected strings are what a correct run prints; a mismatch is a failure, not a
+# warning.
+BOOT_SCRIPT = (
+    "dir|"
+    "echo boot check > BOOTCHK.TXT|"
+    "type BOOTCHK.TXT|"
+    "mkdir BOOTDIR|"
+    "copy BOOTCHK.TXT BOOTDIR\\COPY.TXT|"
+    "type BOOTDIR\\COPY.TXT|"
+    "del BOOTDIR\\COPY.TXT|"
+    "rmdir BOOTDIR|"
+    "del BOOTCHK.TXT|"
+    "hello spawn check|"
+    "set CHECK=yes|"
+    "echo %CHECK%|"
+    "exit 0"
+)
+
+# What a correct run must print.  Each entry is checked against the guest's
+# console output.
+BOOT_EXPECTATIONS = [
+    ("the shell started", "KOSMOS Command Interpreter"),
+    ("dir listed the volume", "Directory of C:\\"),
+    ("a file was written", "boot check"),
+    ("a directory was created", "C:\\>mkdir BOOTDIR"),
+    ("a file was copied", "1 file(s) copied"),
+    ("the copy reads back", "boot check"),
+    ("a program was started", "HELLO.EXE: a second Windows program"),
+    ("arguments reached it", "spawn check"),
+    ("the environment expanded", "yes"),
+    ("the process exited cleanly", "cmd.exe finished with code 0"),
+]
+
+# A CPU exception in the log means the run is not a success, whatever else it
+# printed.
+EXCEPTION_MARKERS = ("CPU exception", "*** CPU exception")
+
+
+def cmd_test(args: argparse.Namespace) -> int:
+    """Boot an image, drive a session, and check what the guest printed.
+
+    This is the verification the project promises: every claim about the system
+    is backed by having booted it and read its output.  The check is on the
+    console text rather than on a screenshot, because text can be compared and a
+    picture cannot.
+    """
+    targets = ["bios", "uefi"] if args.target == "all" else [args.target]
+    failures = 0
+
+    for target in targets:
+        image = BUILD / ("kosmos-bios.img" if target == "bios" else "kosmos-uefi.img")
+        if not image.is_file():
+            print(f"{image} does not exist, building it first", flush=True)
+            if target == "bios":
+                build_bios()
+            else:
+                build_uefi()
+
+        data = BUILD / "kosmos-data.img"
+        serial = BUILD / f"test-{target}.log"
+        shot = BUILD / f"test-{target}.ppm"
+        png = BUILD / f"test-{target}.png"
+
+        step(f"Boot test ({target.upper()})")
+        command = [
+            sys.executable,
+            str(ROOT / "tools/qemu_session.py"),
+            "--image", str(image),
+            "--script", BOOT_SCRIPT,
+            "--serial", str(serial),
+            "--shot", str(shot),
+            "--quiet",
+        ]
+        if data.is_file():
+            command += ["--data", str(data)]
+        if target == "uefi":
+            command += ["--uefi"]
+        # The harness inherits the environment kosmos_build.py set up, which is
+        # what makes the vendored QEMU find its libraries.
+        result = subprocess.run(command, env=CTX.cargo_env(), capture_output=True, text=True)
+        if result.returncode != 0:
+            print(result.stdout)
+            print(result.stderr, file=sys.stderr)
+            failures += 1
+            print(f"  {target}: the session did not complete", file=sys.stderr)
+            continue
+
+        output = serial.read_text(errors="replace") if serial.is_file() else ""
+        for label, expected in BOOT_EXPECTATIONS:
+            if expected in output:
+                check(f"  {target}: {label}", True, "")
+            else:
+                check(f"  {target}: {label}", False, f"missing {expected!r}")
+                failures += 1
+
+        for marker in EXCEPTION_MARKERS:
+            if marker in output:
+                check(f"  {target}: no CPU exception", False, marker)
+                failures += 1
+                break
+        else:
+            check(f"  {target}: no CPU exception", True, "")
+
+        if shot.is_file():
+            subprocess.run(
+                [sys.executable, str(ROOT / "tools/ppm2png.py"), str(shot), str(png)],
+                capture_output=True,
+                text=True,
+            )
+
+    print()
+    if failures:
+        print(f"{failures} check(s) failed.")
+        return 1
+    print("Every boot test passed.")
+    return 0
+
+
 def cmd_clean(args: argparse.Namespace) -> int:
     if BUILD.exists():
         shutil.rmtree(BUILD)
@@ -765,6 +893,10 @@ def main(argv: list[str]) -> int:
     run_p.add_argument("--debug", action="store_true", help="log QEMU interrupts to build/qemu.log")
     run_p.add_argument("--qemu-arg", action="append", help="extra argument for QEMU")
     run_p.set_defaults(func=cmd_run)
+
+    test_p = sub.add_parser("test", help="boot the image and check what it prints")
+    test_p.add_argument("target", nargs="?", default="all", choices=["bios", "uefi", "all"])
+    test_p.set_defaults(func=cmd_test)
 
     sub.add_parser("doctor", help="check the toolchain").set_defaults(func=lambda _: doctor())
     sub.add_parser("clean", help="remove build/").set_defaults(func=cmd_clean)

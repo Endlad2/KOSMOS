@@ -130,6 +130,22 @@ It is a normal Python program, not a shell script with delusions.  Each step is
 a named function, `--dry-run` prints the plan, `--verbose` prints every command,
 and the output always lands in `build/`, which can be deleted at any time.
 
+## Verifying
+
+Nothing in this project is claimed on the strength of having compiled.  A change
+is finished when `./kosmos_build.py test all` passes, which means the image was
+booted on both firmware paths and the guest printed what it was supposed to.
+
+The harness is `tools/qemu_session.py`, and it is tracked rather than being
+scratch: a verification tool that lives in a directory the build deletes is a
+verification tool that will be lost.  It uses two independent channels - the
+serial port for the guest's text, and the QEMU monitor for key presses and
+screenshots - so a failure is reported as the exact line that was missing rather
+than as "it looked wrong".
+
+The checks are deliberately end to end.  `test` does not ask the kernel whether
+it mounted a volume; it types `dir` and looks for the listing.
+
 Cargo settings that apply to every crate live in `.cargo/config.toml`.  Settings
 that belong to one crate (linker scripts, for example) are emitted by that
 crate's `build.rs`, so they travel with the crate.

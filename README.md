@@ -36,7 +36,9 @@ KOSMOS/
     amd64/                    x86_64 platform crate (cpu, framebuffer console)
   subsys/win32/               the Win32 personality: kernel32, ntdll, msvcrt
   userspace/cmd/              the command interpreter, a real PE32+ program
+  userspace/hello/            a second PE32+ program, to prove spawning works
   disk/                       the contents of the data volume
+  tools/                      the QEMU session harness used by `test`
   kosmos_build.py             the build tool
 ```
 
@@ -77,11 +79,36 @@ them apart.
 ./kosmos_build.py build uefi    # -> build/kosmos-uefi.img
 ./kosmos_build.py run bios      # boot it in QEMU
 ./kosmos_build.py run uefi      # ... over UEFI
+./kosmos_build.py test all      # boot both, drive a session, check the output
 ```
 
-Requirements: a Rust toolchain with the `x86_64-unknown-none` and
-`x86_64-unknown-uefi` targets, `fasm`, `objcopy`, `mkfs.vfat`, `mtools`, QEMU
-and the OVMF firmware.  `doctor` tells you what is missing.
+Requirements: a Rust toolchain with the `x86_64-unknown-none`,
+`x86_64-unknown-uefi` and `x86_64-pc-windows-gnu` targets, `fasm`, `objcopy`,
+`mkfs.vfat`, `mtools`, QEMU, the OVMF firmware and the mingw linker.  `doctor`
+tells you what is missing.
+
+### Verifying
+
+`test` is the part that makes every claim above checkable.  It boots the image,
+types a session on the emulated keyboard, reads what the guest printed on the
+serial port, and compares it with what a correct run must print:
+
+```
+$ ./kosmos_build.py test all
+==> Boot test (BIOS)
+  [ok  ]   bios: the shell started
+  [ok  ]   bios: dir listed the volume
+  ...
+  [ok  ]   bios: no CPU exception
+==> Boot test (UEFI)
+  ...
+Every boot test passed.
+```
+
+The comparison is on text, not on a screenshot: text can be compared and a
+picture cannot.  A screenshot is still written to `build/test-<target>.png` for a
+human to look at.  `tools/qemu_session.py` is the harness, and it is a normal
+program that can be pointed at any image and any script.
 
 ## The Windows personality
 
