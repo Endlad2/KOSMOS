@@ -1,11 +1,18 @@
-//! Minimal ATA PIO driver.
+//! Minimal ATA PIO disk driver.
 //!
-//! The BIOS `INT 13h` disk interface cannot write above the first megabyte of
-//! memory, but the kernel is linked at 2 MiB.  Rather than bouncing the image
-//! through low memory, the Rust stage 2 talks to the IDE controller directly:
-//! we are already in long mode with 4 GiB identity mapped, so a plain `rep
-//! insw` into the final destination works.
+//! Shared by the BIOS boot loader and the kernel.  The loader needs it because
+//! the BIOS `INT 13h` interface cannot write above the first megabyte of
+//! memory, while the kernel is linked at 2 MiB; the kernel needs it to mount a
+//! file system.  Both run in long mode with the memory they touch mapped, so a
+//! plain `rep insw` straight into the destination works.
+//!
+//! Only programmed I/O is implemented: no DMA, no interrupts.  That is slow
+//! (a few MiB/s) but it needs no bus mastering setup and works on every
+//! controller, including the emulated ones.
 
+#![no_std]
+
+use kosmos_block::{BlockDevice, BlockError, SECTOR_SIZE};
 use kosmos_port_io::{inb, insw, outb};
 
 const PRIMARY_IO: u16 = 0x1F0;
@@ -119,7 +126,7 @@ impl AtaDrive {
         for _ in 0..100_000 {
             status = unsafe { inb(io + 7) };
             if status == 0 {
-                kosmos_log::kdebug!("ata {:x}: no device (status 0)", io);
+                kosmos_log::ktrace!("ata {:x}: no device (status 0)", io);
                 return None; // no device on this channel
             }
             if status & ATA_SR_BSY == 0 {
@@ -133,14 +140,14 @@ impl AtaDrive {
         // SAFETY: see above.
         let (mid, high) = unsafe { (inb(io + 4), inb(io + 5)) };
         if mid != 0 || high != 0 {
-            kosmos_log::kdebug!("ata {:x}: not an ATA device (mid={:x} high={:x})", io, mid, high);
+            kosmos_log::ktrace!("ata {:x}: not an ATA device (mid={:x} high={:x})", io, mid, high);
             return None;
         }
 
         let mut drive =
             AtaDrive { io, ctrl, slave, lba48: false, sectors: 0, supports_lba48: false };
         if let Err(err) = drive.wait_drq() {
-            kosmos_log::kdebug!("ata {:x}: identify failed: {:?} (status {:x})", io, err, drive.status());
+            kosmos_log::ktrace!("ata {:x}: identify failed: {:?} (status {:x})", io, err, drive.status());
             return None;
         }
 
@@ -159,32 +166,33 @@ impl AtaDrive {
         drive.supports_lba48 = lba48;
         drive.sectors = if lba48 && sectors48 != 0 { sectors48 } else { sectors28 };
         if drive.sectors == 0 {
-            kosmos_log::kdebug!(
-                "ata {:x}: zero capacity, sectors28={} sectors48={} lba48={} id[83]={:04x} id[100]={:04x} id[101]={:04x}",
-                io,
-                sectors28,
-                sectors48,
-                lba48,
-                identify[83],
-                identify[100],
-                identify[101]
-            );
+            kosmos_log::ktrace!("ata {:x}: zero capacity", io);
             return None;
         }
         Some(drive)
     }
 
+    /// Probe every channel and return the disks that answered, in the order
+    /// the firmware would number them: primary master, primary slave, secondary
+    /// master, secondary slave.
+    pub fn probe_all() -> [Option<AtaDrive>; 4] {
+        [
+            AtaDrive::probe(PRIMARY_IO, PRIMARY_CTRL, false),
+            AtaDrive::probe(PRIMARY_IO, PRIMARY_CTRL, true),
+            AtaDrive::probe(SECONDARY_IO, SECONDARY_CTRL, false),
+            AtaDrive::probe(SECONDARY_IO, SECONDARY_CTRL, true),
+        ]
+    }
+
     /// Find the first usable ATA disk: primary master, primary slave, then the
     /// secondary channel.
     pub fn first_disk() -> Option<AtaDrive> {
-        for (io, ctrl) in [(PRIMARY_IO, PRIMARY_CTRL), (SECONDARY_IO, SECONDARY_CTRL)] {
-            for slave in [false, true] {
-                if let Some(drive) = AtaDrive::probe(io, ctrl, slave) {
-                    return Some(drive);
-                }
-            }
-        }
-        None
+        AtaDrive::probe_all().into_iter().flatten().next()
+    }
+
+    /// Whether this device is the master drive of its channel.
+    pub fn is_master(&self) -> bool {
+        !self.slave
     }
 
     /// Read `count` sectors starting at `lba` into `dst`.
@@ -268,5 +276,27 @@ impl AtaDrive {
             sector += 1;
         }
         Ok(())
+    }
+}
+
+impl BlockDevice for AtaDrive {
+    fn sector_size(&self) -> usize {
+        SECTOR_SIZE
+    }
+
+    fn sector_count(&self) -> u64 {
+        self.sectors
+    }
+
+    fn read_sectors(&mut self, lba: u64, count: usize, buffer: &mut [u8]) -> Result<(), BlockError> {
+        if buffer.len() < count * SECTOR_SIZE {
+            return Err(BlockError::BadBuffer);
+        }
+        // SAFETY: the caller guaranteed the buffer is big enough.
+        unsafe { self.read_sectors(lba, count, buffer.as_mut_ptr()) }.map_err(|error| match error {
+            AtaError::OutOfRange => BlockError::OutOfRange,
+            AtaError::Timeout => BlockError::Timeout,
+            _ => BlockError::Io,
+        })
     }
 }

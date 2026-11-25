@@ -8,8 +8,11 @@ description = "KOSMOS kernel: architecture dispatch + portable core"
 [dependencies]
 kosmos-bootinfo.workspace = true
 kosmos-log.workspace = true
-kosmos-serial = { path = "../lib/kosmos-serial" }
-kosmos-port-io = { path = "../lib/kosmos-port-io" }
+kosmos-serial.workspace = true
+kosmos-port-io.workspace = true
+kosmos-ata.workspace = true
+kosmos-block.workspace = true
+kosmos-fat.workspace = true
 kosmos-kernel-amd64 = { path = "amd64" }
 
 [features]

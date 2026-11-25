@@ -1,0 +1,11 @@
+[package]
+name = "kosmos-ata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ATA PIO disk driver, shared by the boot loader and the kernel"
+
+[dependencies]
+kosmos-block.workspace = true
+kosmos-log.workspace = true
+kosmos-port-io.workspace = true

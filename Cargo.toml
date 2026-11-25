@@ -12,6 +12,9 @@ resolver = "2"
 members = [
     "lib/bootinfo",
     "lib/kosmos-log",
+    "lib/kosmos-ata",
+    "lib/kosmos-block",
+    "lib/kosmos-fat",
     "lib/kosmos-font",
     "lib/kosmos-port-io",
     "lib/kosmos-serial",
@@ -32,6 +35,9 @@ license = "Apache-2.0"
 kosmos-bootinfo = { path = "lib/bootinfo" }
 kosmos-log = { path = "lib/kosmos-log" }
 kosmos-port-io = { path = "lib/kosmos-port-io" }
+kosmos-ata = { path = "lib/kosmos-ata" }
+kosmos-block = { path = "lib/kosmos-block" }
+kosmos-fat = { path = "lib/kosmos-fat" }
 kosmos-serial = { path = "lib/kosmos-serial" }
 
 [profile.dev]

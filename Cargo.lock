@@ -21,6 +21,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "kosmos-ata"
+version = "0.1.0"
+dependencies = [
+ "kosmos-block",
+ "kosmos-log",
+ "kosmos-port-io",
+]
+
+[[package]]
+name = "kosmos-block"
+version = "0.1.0"
+
+[[package]]
 name = "kosmos-bootinfo"
 version = "0.1.0"
 
@@ -46,6 +59,7 @@ dependencies = [
 name = "kosmos-bootloader-amd64-bios"
 version = "0.1.0"
 dependencies = [
+ "kosmos-ata",
  "kosmos-bootinfo",
  "kosmos-log",
  "kosmos-port-io",
@@ -64,6 +78,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmos-fat"
+version = "0.1.0"
+dependencies = [
+ "kosmos-block",
+]
+
+[[package]]
 name = "kosmos-font"
 version = "0.1.0"
 
@@ -71,7 +92,10 @@ version = "0.1.0"
 name = "kosmos-kernel"
 version = "0.1.0"
 dependencies = [
+ "kosmos-ata",
+ "kosmos-block",
  "kosmos-bootinfo",
+ "kosmos-fat",
  "kosmos-kernel-amd64",
  "kosmos-log",
  "kosmos-port-io",

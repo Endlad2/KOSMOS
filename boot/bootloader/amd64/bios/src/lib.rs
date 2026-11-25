@@ -19,14 +19,13 @@
 
 #![no_std]
 
-pub mod ata;
-
 use kosmos_bootinfo::{
     BiosHandoff, BootInfo, BootKind, FramebufferInfo, MemoryKind, MemoryRegion, PixelFormat,
     KERNEL_LOAD_ADDR,
 };
 use kosmos_log::{kdebug, kerror, kinfo, kprintln, Console};
 use kosmos_port_io::halt;
+use kosmos_ata::AtaDrive;
 use kosmos_serial::Serial;
 
 /// Lowest physical address we hand out for general use: everything below 1 MiB
@@ -84,7 +83,7 @@ pub fn boot() -> &'static BootInfo {
 
 /// Read the kernel image from disk into its link address.
 fn load_kernel(handoff: &BiosHandoff) {
-    let mut disk = match ata::AtaDrive::first_disk() {
+    let mut disk = match AtaDrive::first_disk() {
         Some(disk) => disk,
         None => {
             kerror!("no ATA disk found");

@@ -1,0 +1,8 @@
+[package]
+name = "kosmos-block"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Block device abstraction shared by disk drivers and file systems"
+
+[dependencies]

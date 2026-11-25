@@ -1,0 +1,9 @@
+[package]
+name = "kosmos-fat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read only FAT32 driver"
+
+[dependencies]
+kosmos-block.workspace = true

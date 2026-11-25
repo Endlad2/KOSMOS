@@ -14,8 +14,15 @@
 
 #![no_std]
 
+extern crate alloc;
+
 pub mod console;
+pub mod fs;
 pub mod memory;
+
+
+#[global_allocator]
+static ALLOCATOR: memory::heap::KernelAllocator = memory::heap::KernelAllocator;
 
 #[cfg(target_arch = "x86_64")]
 pub use kosmos_kernel_amd64 as arch;
@@ -29,6 +36,15 @@ use kosmos_log::{kinfo, kprintln};
 /// Kernel entry point, called from `_start` with a fully set up stack.
 pub fn kmain(boot_info: &'static BootInfo) -> ! {
     console::init();
+
+    // `loglevel=debug` on the command line makes the boot verbose.
+    for word in boot_info.cmdline().split_whitespace() {
+        if let Some(name) = word.strip_prefix("loglevel=") {
+            if let Some(level) = kosmos_log::level_from_name(name) {
+                kosmos_log::set_max_level(level);
+            }
+        }
+    }
 
     if let Err(err) = boot_info.validate() {
         kprintln!("invalid boot information: {err}");
@@ -60,6 +76,10 @@ pub fn kmain(boot_info: &'static BootInfo) -> ! {
     report_memory(boot_info);
 
     memory::init(boot_info);
+    self_test();
+
+    fs::init();
+    list_root();
 
     arch::start_interrupts();
     kinfo!("interrupts enabled");
@@ -97,6 +117,62 @@ fn report_memory(boot_info: &BootInfo) {
     for (base, len) in largest.iter().filter(|(_, len)| *len != 0) {
         kinfo!("  {:#012x}..{:#012x} Usable", base, base + len);
     }
+}
+
+/// Show what is on the mounted volume, and read a file back to prove the
+/// driver works end to end.
+fn list_root() {
+    let Some(entries) = fs::list_directory("\\") else {
+        kinfo!("no volume to list");
+        return;
+    };
+    kinfo!("root directory: {} entries", entries.len());
+    for entry in &entries {
+        kinfo!(
+            "  {:<12} {:>8} bytes {}",
+            entry.name(),
+            entry.size,
+            if entry.is_dir() { "<dir>" } else { "" }
+        );
+    }
+
+    if let Some(contents) = fs::read_file("\\README.TXT") {
+        // SAFETY: the file is plain ASCII in our test image; a real file would
+        // go through the code page translation layer.
+        let text = core::str::from_utf8(&contents).unwrap_or("<binary>");
+        kinfo!("README.TXT ({} bytes):", contents.len());
+        for line in text.lines() {
+            kinfo!("  | {line}");
+        }
+    }
+}
+
+/// Exercise the memory manager so that a broken allocator shows up at boot
+/// instead of hours later.
+fn self_test() {
+    use alloc::vec::Vec;
+
+    let mut numbers: Vec<u64> = Vec::new();
+    for i in 0..1024 {
+        numbers.push(i * i);
+    }
+    let ok = numbers.iter().enumerate().all(|(i, &value)| value == (i as u64) * (i as u64));
+    drop(numbers);
+
+    // A few large allocations, to force the heap to grow and to coalesce.
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..8 {
+        blocks.push(alloc::vec![0xA5u8; 64 * 1024]);
+    }
+    let big_ok = blocks.iter().all(|block| block.iter().all(|&byte| byte == 0xA5));
+    drop(blocks);
+
+    kinfo!(
+        "allocator self test: {} ({} KiB mapped, {} KiB handed out)",
+        if ok && big_ok { "ok" } else { "FAILED" },
+        memory::heap::mapped_bytes() / 1024,
+        memory::heap::allocated_bytes() / 1024
+    );
 }
 
 /// Do nothing, but do it on a timer so that we can see the machine is alive.

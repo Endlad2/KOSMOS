@@ -69,10 +69,25 @@ pub enum Level {
     Trace = 4,
 }
 
-/// Runtime maximum level.  Starts at [`Level::Trace`] and can be lowered by
-/// the kernel once it knows what the user asked for.
+/// Runtime maximum level.
+///
+/// Boot loaders start at [`Level::Info`]; the kernel raises it to
+/// [`Level::Debug`] or [`Level::Trace`] when the command line asks for it, so
+/// that a verbose boot is a deliberate choice rather than the default.
 static MAX_LEVEL: core::sync::atomic::AtomicU8 =
-    core::sync::atomic::AtomicU8::new(Level::Trace as u8);
+    core::sync::atomic::AtomicU8::new(Level::Info as u8);
+
+/// Parse a level name such as `debug` or `trace`.
+pub fn level_from_name(name: &str) -> Option<Level> {
+    match name {
+        "error" => Some(Level::Error),
+        "warn" | "warning" => Some(Level::Warn),
+        "info" => Some(Level::Info),
+        "debug" => Some(Level::Debug),
+        "trace" => Some(Level::Trace),
+        _ => None,
+    }
+}
 
 /// Change the maximum level that is actually printed.
 pub fn set_max_level(level: Level) {

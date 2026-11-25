@@ -218,6 +218,16 @@ impl BootInfo {
         }
     }
 
+    /// Highest physical address covered by a usable region.
+    pub fn highest_usable(&self) -> u64 {
+        self.regions()
+            .iter()
+            .filter(|r| r.kind == MemoryKind::Usable as u32)
+            .map(|r| r.end())
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Sum of all usable memory in bytes.
     pub fn usable_bytes(&self) -> u64 {
         self.regions().iter().filter(|r| r.kind == MemoryKind::Usable as u32).map(|r| r.len).sum()

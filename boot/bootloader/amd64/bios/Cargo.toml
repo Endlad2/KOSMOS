@@ -9,4 +9,5 @@ description = "KOSMOS legacy BIOS boot loader (fasm stage1/stage2 + Rust long mo
 kosmos-bootinfo.workspace = true
 kosmos-log.workspace = true
 kosmos-port-io.workspace = true
+kosmos-ata.workspace = true
 kosmos-serial.workspace = true

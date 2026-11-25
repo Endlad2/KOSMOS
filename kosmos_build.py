@@ -74,6 +74,11 @@ ESP_KERNEL_PATH = "EFI/KOSMOS/KERNEL.BIN"
 #: Where the UEFI loader lives on the ESP.
 ESP_LOADER_PATH = "EFI/BOOT/BOOTX64.EFI"
 
+#: Directory whose contents become the data volume.
+DATA_DIR = SRC / "disk"
+#: Size of the data volume image.
+DATA_IMAGE_SIZE = 64 * 1024 * 1024
+
 
 class BuildError(Exception):
     """A build step failed; the message is meant for the user."""
@@ -375,6 +380,7 @@ def build_bios() -> Path:
     kernel_sectors = (len(kernel_bytes) + SECTOR - 1) // SECTOR if kernel_bytes else 0
     kernel_lba = 1 + stage2_sectors
 
+    build_data_disk()
     stage1 = build_stage1(len(stage2), kernel_lba, kernel_sectors, len(kernel_bytes))
 
     step("BIOS disk image")
@@ -447,12 +453,56 @@ def build_uefi() -> Path:
     return image
 
 
+def build_data_disk() -> Path:
+    """Pack `disk/` into a FAT32 volume the kernel can mount.
+
+    This is the volume the kernel reads programs and data from; on a real
+    installation it would be the system partition.
+    """
+    step("Data volume")
+    image = BUILD / "kosmos-data.img"
+    if CTX.dry_run:
+        log(f"would write {image}")
+        return image
+
+    if image.exists():
+        image.unlink()
+    with image.open("wb") as handle:
+        handle.truncate(DATA_IMAGE_SIZE)
+
+    run([tool("mkfs.vfat", Path("/usr/sbin/mkfs.vfat"), Path("/sbin/mkfs.vfat")),
+         "-F", "32", "-n", "KOSMOS", str(image)])
+
+    copied = 0
+    if DATA_DIR.is_dir():
+        for source in sorted(DATA_DIR.rglob("*")):
+            if not source.is_file():
+                continue
+            relative = source.relative_to(DATA_DIR)
+            # Create the directories this file needs, one level at a time.
+            parts = relative.parts[:-1]
+            for depth in range(1, len(parts) + 1):
+                directory = "/".join(parts[:depth])
+                mmd(image, directory, ignore_exists=True)
+            mcopy(image, source, relative.as_posix())
+            copied += 1
+    log(f"{image.name}: {DATA_IMAGE_SIZE // (1024 * 1024)} MiB FAT32, {copied} files")
+    return image
+
+
 def mcopy(image: Path, source: Path, dest: str) -> None:
     run([tool("mcopy", Path("/usr/bin/mcopy")), "-i", str(image), str(source), f"::{dest}"])
 
 
-def mmd(image: Path, directory: str) -> None:
-    run([tool("mmd", Path("/usr/bin/mmd")), "-i", str(image), f"::{directory}"])
+def mmd(image: Path, directory: str, *, ignore_exists: bool = False) -> None:
+    cmd = [tool("mmd", Path("/usr/bin/mmd")), "-i", str(image), f"::{directory}"]
+    if CTX.verbose or CTX.dry_run:
+        log("$ " + " ".join(shlex_quote(part) for part in cmd))
+    if CTX.dry_run:
+        return
+    result = subprocess.run(cmd, env=CTX.cargo_env(), capture_output=True, text=True)
+    if result.returncode != 0 and not ignore_exists:
+        raise BuildError(f"mmd failed: {result.stderr.strip()}")
 
 
 # ---------------------------------------------------------------------------
@@ -460,7 +510,15 @@ def mmd(image: Path, directory: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def run_qemu(image: Path, *, uefi: bool, display: bool, debug: bool, extra: list[str]) -> None:
+def run_qemu(
+    image: Path,
+    *,
+    uefi: bool,
+    display: bool,
+    debug: bool,
+    data_disk: Path | None = None,
+    extra: list[str],
+) -> None:
     step(f"QEMU ({'UEFI' if uefi else 'BIOS'})")
     cmd = [
         qemu(),
@@ -474,6 +532,9 @@ def run_qemu(image: Path, *, uefi: bool, display: bool, debug: bool, extra: list
         # option ROM is not part of the minimal QEMU install we vendor.
         "-nic", "none",
     ]
+    if data_disk is not None:
+        # The kernel mounts the first FAT32 volume it finds; this is it.
+        cmd += ["-drive", f"format=raw,file={data_disk}"]
     data_dir = qemu_data_dir()
     if data_dir is not None:
         cmd += ["-L", str(data_dir)]
@@ -570,6 +631,8 @@ def cmd_build(args: argparse.Namespace) -> int:
             image = build_uefi()
         elif target == "kernel":
             image = build_kernel()
+        elif target == "data":
+            image = build_data_disk()
         else:
             raise BuildError(f"unknown target '{target}'")
         if not CTX.dry_run:
@@ -586,11 +649,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             build_bios()
         else:
             build_uefi()
+    data = BUILD / "kosmos-data.img"
     run_qemu(
         image,
         uefi=target == "uefi",
         display=args.display,
         debug=args.debug,
+        data_disk=data if data.is_file() else None,
         extra=args.qemu_arg or [],
     )
     return 0
@@ -617,7 +682,7 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     build = sub.add_parser("build", help="build images")
-    build.add_argument("targets", nargs="*", choices=["bios", "uefi", "kernel"])
+    build.add_argument("targets", nargs="*", choices=["bios", "uefi", "kernel", "data"])
     build.set_defaults(func=cmd_build)
 
     run_p = sub.add_parser("run", help="boot an image in QEMU")
