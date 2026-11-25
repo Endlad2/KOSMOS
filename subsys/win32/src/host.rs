@@ -91,6 +91,20 @@ pub trait Host {
     /// enumerates them to find out where it can store things.
     fn volumes(&mut self) -> Vec<(char, String)>;
 
+    /// Load and run a program, returning its exit code.
+    ///
+    /// The call blocks: the child runs to completion and the parent resumes
+    /// afterwards.  That is all a shell needs, and it is what the Win32
+    /// contract describes when the caller follows `CreateProcess` with
+    /// `WaitForSingleObject`.
+    fn spawn(&mut self, path: &str, command_line: &str) -> Option<i32>;
+
+    /// Read a whole file, or `None` when it cannot be opened.
+    ///
+    /// Separate from the handle based file functions because a program image has
+    /// to be in memory in one piece before it can be mapped.
+    fn read_whole_file(&mut self, path: &str) -> Option<Vec<u8>>;
+
     /// Map `size` bytes of zeroed memory into the calling process and return its
     /// address.
     ///

@@ -55,11 +55,68 @@ enum Handle {
 /// files at a time, and a `Vec` keeps the code obvious.
 static mut HANDLES: Vec<Option<Handle>> = Vec::new();
 
-/// The command line, converted once so `GetCommandLineW` can hand out a stable
-/// pointer.
-static mut COMMAND_LINE_WIDE: Vec<WCHAR> = Vec::new();
-/// The command line as ANSI text.
-static mut COMMAND_LINE_ANSI: Vec<u8> = Vec::new();
+/// Buffer holding the command line in a form the *program* can read.
+///
+/// `GetCommandLineW` returns a pointer the program keeps for its whole life, so
+/// it cannot point at the kernel heap: those pages are supervisor-only, and the
+/// first thing a program does with its command line is read it.  The buffer is
+/// therefore mapped into the process and filled in on demand.
+struct CommandLineBuffer {
+    /// Address in user space, or zero before the first call.
+    address: u64,
+    /// The text currently in the buffer, so a change can be noticed.
+    text: Option<String>,
+}
+
+// SAFETY: the subsystem is single threaded.
+unsafe impl Sync for CommandLineBuffer {}
+
+static mut COMMAND_LINE: CommandLineBuffer = CommandLineBuffer { address: 0, text: None };
+
+/// Make sure the user-space command line buffer exists, and return its address.
+fn command_line_buffer() -> Option<u64> {
+    // SAFETY: single threaded.
+    let buffer = unsafe { &mut *core::ptr::addr_of_mut!(COMMAND_LINE) };
+    if buffer.address == 0 {
+        let address = with_host(|host| host.map_user_memory(4096))?;
+        buffer.address = address;
+    }
+    Some(buffer.address)
+}
+
+/// Refresh the command line buffer if the command line changed.
+///
+/// A child process sees its own command line and the parent gets its own back
+/// afterwards, so the buffer has to be rewritten rather than cached once.
+fn refresh_command_line() -> Option<u64> {
+    let text = with_host(|host| host.command_line());
+    let address = command_line_buffer()?;
+    // SAFETY: single threaded.
+    let buffer = unsafe { &mut *core::ptr::addr_of_mut!(COMMAND_LINE) };
+    if buffer.text.as_deref() == Some(text.as_str()) {
+        return Some(address);
+    }
+
+    // The buffer is one page, so the line has to fit in it as UTF-16 with a
+    // terminator.  Truncating is better than overflowing; a command line that
+    // long is a mistake anyway.
+    let capacity = 4096 / 2 - 1;
+    let units: Vec<WCHAR> = text.encode_utf16().take(capacity).collect();
+    // SAFETY: the buffer is a page of user memory that belongs to this process.
+    unsafe {
+        let destination = address as *mut WCHAR;
+        core::ptr::copy_nonoverlapping(units.as_ptr(), destination, units.len());
+        core::ptr::write_volatile(destination.add(units.len()), 0);
+        // The ANSI form shares the page, in its second half.
+        let ansi = address as *mut u8;
+        let bytes = text.as_bytes();
+        let count = bytes.len().min(2048 - 1);
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), ansi.add(2048), count);
+        core::ptr::write_volatile(ansi.add(2048 + count), 0);
+    }
+    buffer.text = Some(text);
+    Some(address)
+}
 
 /// Store `value` as the last error and return the failure value `result`.
 fn fail(value: i32, error_code: u32) -> i32 {
@@ -717,38 +774,95 @@ pub extern "win64" fn SetCurrentDirectoryW(path: LPCWSTR) -> BOOL {
 /// `GetCommandLineW`.
 #[no_mangle]
 pub extern "win64" fn GetCommandLineW() -> LPWSTR {
-    // SAFETY: single threaded; the buffer is only written once, below.
-    let buffer = unsafe { &mut *core::ptr::addr_of_mut!(COMMAND_LINE_WIDE) };
-    if buffer.is_empty() {
-        let line = with_host(|host| host.command_line());
-        buffer.resize(line.chars().count() + 2, 0);
-        let mut wide = core::mem::take(buffer);
-        utf8_to_wide(&line, &mut wide);
-        // SAFETY: see above.
-        unsafe { *core::ptr::addr_of_mut!(COMMAND_LINE_WIDE) = wide };
+    match refresh_command_line() {
+        Some(address) => address as LPWSTR,
+        None => core::ptr::null_mut(),
     }
-    // SAFETY: see above.
-    unsafe { (*core::ptr::addr_of_mut!(COMMAND_LINE_WIDE)).as_mut_ptr() }
 }
 
 /// `GetCommandLineA`.
 #[no_mangle]
 pub extern "win64" fn GetCommandLineA() -> *mut u8 {
-    // SAFETY: single threaded.
-    let buffer = unsafe { &mut *core::ptr::addr_of_mut!(COMMAND_LINE_ANSI) };
-    if buffer.is_empty() {
-        let line = with_host(|host| host.command_line());
-        buffer.extend_from_slice(line.as_bytes());
-        buffer.push(0);
+    match refresh_command_line() {
+        // The ANSI form lives in the second half of the same page.
+        Some(address) => (address + 2048) as *mut u8,
+        None => core::ptr::null_mut(),
     }
-    // SAFETY: see above.
-    unsafe { (*core::ptr::addr_of_mut!(COMMAND_LINE_ANSI)).as_mut_ptr() }
 }
 
 /// `ExitProcess`.
 #[no_mangle]
 pub extern "win64" fn ExitProcess(code: DWORD) -> ! {
     with_host(|host| host.exit_process(code as i32))
+}
+
+/// `CreateProcessW`.
+///
+/// KOSMOS has one address space and no scheduler yet, so "starting a process"
+/// means running it to completion and then returning to the caller.  That is
+/// exactly what a shell does when it runs an external command, and it is what
+/// the Win32 contract describes when the caller follows `CreateProcess` with
+/// `WaitForSingleObject` on the returned handle.
+///
+/// The process and thread handles this returns are not real kernel objects yet;
+/// they are values a program can hold and pass to `CloseHandle`, which is all a
+/// shell does with them.
+#[no_mangle]
+pub extern "win64" fn CreateProcessW(
+    application: LPCWSTR,
+    command_line: LPWSTR,
+    _process_attributes: LPVOID,
+    _thread_attributes: LPVOID,
+    _inherit_handles: BOOL,
+    _creation_flags: DWORD,
+    _environment: LPVOID,
+    _current_directory: LPCWSTR,
+    _startup_info: LPVOID,
+    information: *mut PROCESS_INFORMATION,
+) -> BOOL {
+    // The application name is the reliable argument; the command line is the
+    // fallback, and its first token is the program, exactly as documented.
+    let mut path = wide_to_string(application).filter(|path| !path.is_empty());
+    let mut line = wide_to_string(command_line).unwrap_or_default();
+    if path.is_none() {
+        let first = String::from(line.split_whitespace().next().unwrap_or(""));
+        if first.is_empty() {
+            return fail(FALSE, error::INVALID_PARAMETER);
+        }
+        path = Some(first);
+    }
+    let Some(path) = path else {
+        return fail(FALSE, error::INVALID_PARAMETER);
+    };
+
+    let resolved = with_host(|host| host.resolve_path(&path));
+    if line.is_empty() {
+        line = resolved.clone();
+    }
+    kdebug!("CreateProcessW({resolved})");
+
+    match with_host(|host| host.spawn(&resolved, &line)) {
+        Some(code) => {
+            LAST_ERROR.store(error::SUCCESS, Ordering::Relaxed);
+            if !information.is_null() {
+                // SAFETY: the caller supplied a structure to fill in.
+                unsafe {
+                    let information = &mut *information;
+                    *information = PROCESS_INFORMATION::zeroed();
+                    information.dwProcessId = 1;
+                    information.dwThreadId = 1;
+                    information.hProcess = 0x30 as HANDLE;
+                    information.hThread = 0x31 as HANDLE;
+                }
+            }
+            // The exit code is reported through the handle in a real Windows.
+            // Until handles carry state, the shell reads it from the last error
+            // slot, which is where `GetExitCodeProcess` will take it from.
+            LAST_ERROR.store(code as u32, Ordering::Relaxed);
+            TRUE
+        }
+        None => fail(FALSE, error::FILE_NOT_FOUND),
+    }
 }
 
 /// `GetLogicalDrives`.

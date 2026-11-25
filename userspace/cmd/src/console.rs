@@ -98,6 +98,19 @@ extern "win64" {
 
     pub fn GetLogicalDrives() -> Dword;
 
+    pub fn CreateProcessW(
+        application: *const u16,
+        command_line: *mut u16,
+        process_attributes: *mut core::ffi::c_void,
+        thread_attributes: *mut core::ffi::c_void,
+        inherit_handles: i32,
+        creation_flags: Dword,
+        environment: *mut core::ffi::c_void,
+        current_directory: *const u16,
+        startup_info: *mut core::ffi::c_void,
+        information: *mut ProcessInformation,
+    ) -> i32;
+
     pub fn GetProcessHeap() -> Handle;
     pub fn HeapAlloc(heap: Handle, flags: Dword, bytes: usize) -> *mut u8;
     pub fn HeapFree(heap: Handle, flags: Dword, block: *mut u8) -> i32;
@@ -392,4 +405,56 @@ pub fn drives() -> alloc::vec::Vec<(char, alloc::string::String)> {
         }
     }
     drives
+}
+
+/// `PROCESS_INFORMATION`.
+#[repr(C)]
+pub struct ProcessInformation {
+    pub process: Handle,
+    pub thread: Handle,
+    pub process_id: Dword,
+    pub thread_id: Dword,
+}
+
+impl ProcessInformation {
+    pub const fn zeroed() -> Self {
+        Self {
+            process: core::ptr::null_mut(),
+            thread: core::ptr::null_mut(),
+            process_id: 0,
+            thread_id: 0,
+        }
+    }
+}
+
+/// Run a program and wait for it to finish.
+///
+/// Returns its exit code, or `None` when it could not be started.  The wait is
+/// what `CreateProcessW` does on KOSMOS today: the child runs to completion
+/// before this returns.
+pub fn run_program(program: &str, command_line: &str) -> Option<i32> {
+    let application = to_wide(program);
+    let mut line = to_wide(command_line);
+    let mut information = ProcessInformation::zeroed();
+    // SAFETY: both strings are NUL terminated, the out parameter is valid, and
+    // the unused arguments are the documented null/zero values.
+    let ok = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            line.as_mut_ptr(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            0,
+            0,
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            &mut information,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded, so the exit code is in the last error slot.
+    Some(unsafe { GetLastError() } as i32)
 }

@@ -94,9 +94,10 @@ impl Process {
 }
 
 /// A kernel stack for one thread, allocated as whole frames.
-struct KernelStack {
+pub struct KernelStack {
     base: u64,
-    top: u64,
+    /// Top of the stack, which is what the TSS needs.
+    pub top: u64,
     pages: u64,
 }
 
@@ -110,7 +111,7 @@ impl KernelStack {
     /// (sixteen frames out of sixty-five thousand).
     const SIZE: u64 = 64 * 1024;
 
-    fn allocate() -> Option<KernelStack> {
+    pub fn allocate() -> Option<KernelStack> {
         let pages = Self::SIZE / PAGE_SIZE;
         let base = frames::allocate_zeroed()?;
         for index in 1..pages {
@@ -130,7 +131,7 @@ impl KernelStack {
         Some(KernelStack { base, top: base + Self::SIZE, pages })
     }
 
-    fn release(self) {
+    pub fn release(self) {
         // SAFETY: the pages were allocated for this stack and it is not in use.
         unsafe {
             for index in 0..self.pages {

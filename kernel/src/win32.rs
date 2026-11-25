@@ -40,6 +40,13 @@ struct OpenFile {
     position: usize,
 }
 
+/// The installed host.
+///
+/// The subsystem owns a reference to it; this is the kernel's own handle on the
+/// same object, used for the few things only the kernel does - replacing the
+/// command line when a child starts.
+static mut HOST: Option<&'static mut KernelHost> = None;
+
 /// The kernel side of the Win32 subsystem.
 pub struct KernelHost {
     /// The current working directory, as Windows spells it.
@@ -230,6 +237,14 @@ impl Host for KernelHost {
         kosmos_log::size()
     }
 
+    fn spawn(&mut self, path: &str, command_line: &str) -> Option<i32> {
+        crate::spawn::run_file(path, command_line)
+    }
+
+    fn read_whole_file(&mut self, path: &str) -> Option<Vec<u8>> {
+        fs::read_file(&self.resolve(path))
+    }
+
     fn map_user_memory(&mut self, size: usize) -> Option<u64> {
         // Round to whole pages: the heap asks for chunks, and a partial page
         // would leave the rest of it unusable and unmapped.
@@ -266,12 +281,37 @@ impl Host for KernelHost {
     }
 }
 
+/// Replace the command line, returning the previous one.
+///
+/// A child process sees its own command line and the parent must get its own
+/// back when the child exits, so the host hands the old value to the caller
+/// rather than keeping a stack of them.
+pub fn set_command_line(command_line: &str) -> String {
+    // SAFETY: single threaded; only one program runs at a time.
+    let host = unsafe { &mut *core::ptr::addr_of_mut!(HOST) };
+    match host {
+        Some(host) => {
+            let previous = core::mem::replace(&mut host.command_line, String::from(command_line));
+            previous
+        }
+        None => String::new(),
+    }
+}
+
 /// Install the host and report what the subsystem provides.
 pub fn init(command_line: String) {
     // SAFETY: single threaded boot; the host lives for the rest of the run.
     let host: &'static mut KernelHost =
         alloc::boxed::Box::leak(alloc::boxed::Box::new(KernelHost::new(command_line)));
-    kosmos_win32::install_host(host);
+    // Take the raw pointer once and hand out two references to the same object:
+    // one to the subsystem, one for the kernel's own use.  They are never used
+    // concurrently - only one program runs at a time, and the kernel's handle is
+    // only touched while the subsystem is not running.
+    let pointer: *mut KernelHost = host;
+    // SAFETY: `pointer` points at a leaked `Box`, so it is valid forever.
+    kosmos_win32::install_host(unsafe { &mut *pointer });
+    // SAFETY: as above; single threaded.
+    unsafe { *core::ptr::addr_of_mut!(HOST) = Some(&mut *pointer) };
 
     for (module, exports) in kosmos_win32::modules::table() {
         kinfo!("win32: {module}.dll with {} exports", exports.len());

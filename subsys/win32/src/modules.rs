@@ -38,6 +38,7 @@ static KERNEL32: &[Export] = &[
     export!("GetCommandLineA", crate::kernel32::GetCommandLineA),
     export!("ExitProcess", crate::kernel32::ExitProcess),
     export!("GetLogicalDrives", crate::kernel32::GetLogicalDrives),
+    export!("CreateProcessW", crate::kernel32::CreateProcessW),
     export!("GetLastError", crate::kernel32::GetLastError),
     export!("SetLastError", crate::kernel32::SetLastError),
     export!("Sleep", crate::kernel32::Sleep),
@@ -87,6 +88,9 @@ static MSVCRT: &[Export] = &[
     export!("memmove", crate::msvcrt::c_memmove),
     export!("memcmp", crate::msvcrt::c_memcmp),
     export!("strlen", crate::msvcrt::c_strlen),
+    export!("wcslen", crate::msvcrt::c_wcslen),
+    export!("wcscpy", crate::msvcrt::c_wcscpy),
+    export!("wcscmp", crate::msvcrt::c_wcscmp),
     export!("abort", crate::msvcrt::abort),
     export!("exit", crate::msvcrt::exit),
 ];

@@ -21,6 +21,7 @@ pub mod fs;
 pub mod memory;
 pub mod pe_loader;
 pub mod process;
+pub mod spawn;
 pub mod syscall;
 pub mod thunks;
 pub mod win32;
@@ -62,7 +63,7 @@ use kosmos_log::{kerror, kinfo, kprintln};
 pub fn kmain(boot_info: &'static BootInfo) -> ! {
     console::init();
 
-    kosmos_log::set_max_level(kosmos_log::Level::Debug);
+    kosmos_log::set_max_level(kosmos_log::Level::Warn);
     // `loglevel=debug` on the command line makes the boot verbose.
     for word in boot_info.cmdline().split_whitespace() {
         if let Some(name) = word.strip_prefix("loglevel=") {

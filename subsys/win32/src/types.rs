@@ -259,3 +259,24 @@ impl CONSOLE_SCREEN_BUFFER_INFO {
         Self { dwSize: 0, dwCursorPosition: 0, wAttributes: 0, srWindow: 0, dwMaximumWindowSize: 0 }
     }
 }
+
+/// The information `CreateProcessW` returns about the process it started.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PROCESS_INFORMATION {
+    /// Handle to the new process.
+    pub hProcess: HANDLE,
+    /// Handle to its first thread.
+    pub hThread: HANDLE,
+    /// Its identifier.
+    pub dwProcessId: DWORD,
+    /// The thread's identifier.
+    pub dwThreadId: DWORD,
+}
+
+impl PROCESS_INFORMATION {
+    /// A structure with every field zero.
+    pub const fn zeroed() -> Self {
+        Self { hProcess: 0 as HANDLE, hThread: 0 as HANDLE, dwProcessId: 0, dwThreadId: 0 }
+    }
+}

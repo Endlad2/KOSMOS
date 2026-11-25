@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "kosmos-hello"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A small Windows PE32+ program that KOSMOS can start from cmd.exe"
+
+[[bin]]
+name = "hello"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+kosmos-cmd = { path = "../cmd" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true

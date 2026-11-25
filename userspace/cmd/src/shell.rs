@@ -134,6 +134,19 @@ impl Shell {
         match command.to_ascii_uppercase().as_str() {
             "REM" | "::" => Outcome::Continue,
             "ECHO" | "ECHO." => {
+                // `ECHO OFF` and `ECHO ON` control whether commands are echoed
+                // when a batch file runs them.  They are checked first because
+                // otherwise they would print the word "off".
+                if let Some(first) = arguments.first() {
+                    if first.eq_ignore_ascii_case("OFF") {
+                        self.echo = false;
+                        return Outcome::Continue;
+                    }
+                    if first.eq_ignore_ascii_case("ON") {
+                        self.echo = true;
+                        return Outcome::Continue;
+                    }
+                }
                 // `ECHO` with no arguments prints whether echo is on, exactly
                 // like the original; `ECHO.` prints a blank line.
                 if arguments.is_empty() {
@@ -165,14 +178,6 @@ impl Shell {
             }
             "CLS" => {
                 self.command_cls();
-                Outcome::Continue
-            }
-            "ECHO" if arguments.first().map(|text| text.eq_ignore_ascii_case("OFF")).unwrap_or(false) => {
-                self.echo = false;
-                Outcome::Continue
-            }
-            "ECHO" if arguments.first().map(|text| text.eq_ignore_ascii_case("ON")).unwrap_or(false) => {
-                self.echo = true;
                 Outcome::Continue
             }
             "HELP" | "?" => {
@@ -228,6 +233,15 @@ impl Shell {
                 if other.to_ascii_uppercase().ends_with(".BAT") {
                     return self.run_batch(other);
                 }
+                // Not a built-in and not a batch file: it may be a program.
+                // `cmd.exe` searches the current directory first, which is what
+                // a bare name means here too.
+                if let Some(code) = self.run_program(command, arguments) {
+                    if code != 0 {
+                        self.exit_code = code;
+                    }
+                    return Outcome::Continue;
+                }
                 console::println(&alloc::format!(
                     "'{other}' is not recognized as an internal or external command,"
                 ));
@@ -279,6 +293,33 @@ impl Shell {
             "  {file_count} File(s) {total_bytes} bytes"
         ));
         console::println(&alloc::format!("  {directories} Dir(s)"));
+    }
+
+    /// Run an external program, returning its exit code.
+    ///
+    /// `None` means there is no such program, which is the shell's cue to
+    /// report that the command is unknown.
+    fn run_program(&mut self, command: &str, arguments: &[String]) -> Option<i32> {
+        // Try the name as given, then with `.EXE` appended: `cmd.exe` accepts
+        // `foo` for `foo.exe`.
+        let mut candidates = Vec::with_capacity(2);
+        candidates.push(String::from(command));
+        if !command.to_ascii_uppercase().ends_with(".EXE") {
+            candidates.push(alloc::format!("{command}.EXE"));
+        }
+
+        let mut line = String::from(command);
+        for argument in arguments {
+            line.push(' ');
+            line.push_str(argument);
+        }
+
+        for candidate in candidates {
+            if files::exists(&candidate) {
+                return console::run_program(&candidate, &line);
+            }
+        }
+        None
     }
 
     /// Run a batch file named on the command line.

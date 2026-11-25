@@ -383,6 +383,7 @@ def build_bios() -> Path:
     kernel_lba = 1 + stage2_sectors
 
     build_cmd()
+    build_hello()
     build_data_disk()
     stage1 = build_stage1(len(stage2), kernel_lba, kernel_sectors, len(kernel_bytes))
 
@@ -492,6 +493,31 @@ def build_cmd() -> Path:
     return out
 
 
+def build_hello() -> Path:
+    """Build `hello.exe`, the second Windows program.
+
+    It exists to prove that KOSMOS can start a program that is not the one the
+    kernel booted, and it is built exactly like `cmd.exe` for the same reason.
+    """
+    step("hello.exe (PE32+)")
+    directory = SRC / "userspace/hello"
+    env = CTX.cargo_env()
+    env["CARGO_TARGET_DIR"] = str(BUILD / "cargo-hello")
+    profile = ["--release"] if CTX.release else []
+    run(
+        [shutil.which("cargo") or str(Path(env.get("CARGO_HOME", "")) / "bin" / "cargo"), "build", *profile],
+        env=env,
+        cwd=directory,
+    )
+    built = BUILD / "cargo-hello/x86_64-pc-windows-gnu" / ("release" if CTX.release else "debug") / "hello.exe"
+    out = BUILD / "userspace/HELLO.EXE"
+    ensure_dir(out.parent)
+    if not CTX.dry_run:
+        shutil.copyfile(built, out)
+        log(f"HELLO.EXE: {out.stat().st_size} bytes")
+    return out
+
+
 def build_data_disk() -> Path:
     """Pack `disk/` into a FAT32 volume the kernel can mount.
 
@@ -513,7 +539,7 @@ def build_data_disk() -> Path:
          "-F", "32", "-n", "KOSMOS", str(image)])
 
     # User space programs are staged next to the data files.
-    for program in ("CMD.EXE",):
+    for program in ("CMD.EXE", "HELLO.EXE"):
         staged = BUILD / "userspace" / program
         if staged.is_file():
             mcopy(image, staged, program)

@@ -193,6 +193,16 @@ fn resolve_import(module: &str, name: ImportName<'_>) -> Option<u64> {
     }
 }
 
+/// Forget an image, so its address range can be reused.
+///
+/// The pages themselves are unmapped by the caller: the loader maps them, but
+/// the process owns them, and a program that exits takes its memory with it.
+pub fn unload(base: u64) {
+    // SAFETY: single threaded loader.
+    let loaded = unsafe { &mut *core::ptr::addr_of_mut!(LOADED) };
+    loaded.retain(|(_, start, _)| *start != base);
+}
+
 /// Free the frames backing a partially loaded image.
 fn release(frames: &[u64]) {
     for &frame in frames {

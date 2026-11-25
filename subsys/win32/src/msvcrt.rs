@@ -87,6 +87,60 @@ pub extern "win64" fn c_strlen(text: *const u8) -> SIZE_T {
     length
 }
 
+/// `wcslen`.
+///
+/// The compiler emits this for `str::chars().count()` on a wide string, which is
+/// how a program measures the command line before copying it.
+pub extern "win64" fn c_wcslen(text: *const WCHAR) -> SIZE_T {
+    if text.is_null() {
+        return 0;
+    }
+    let mut length = 0usize;
+    // SAFETY: the caller promised a NUL terminated string.
+    while unsafe { *text.add(length) } != 0 {
+        length += 1;
+    }
+    length
+}
+
+/// `wcscpy`.
+pub extern "win64" fn c_wcscpy(destination: LPWSTR, source: LPCWSTR) -> LPWSTR {
+    if destination.is_null() || source.is_null() {
+        return destination;
+    }
+    let mut index = 0usize;
+    loop {
+        // SAFETY: both pointers are NUL terminated by contract.
+        let unit = unsafe { *source.add(index) };
+        unsafe { *destination.add(index) = unit };
+        if unit == 0 {
+            break;
+        }
+        index += 1;
+    }
+    destination
+}
+
+/// `wcscmp`.
+pub extern "win64" fn c_wcscmp(left: LPCWSTR, right: LPCWSTR) -> i32 {
+    if left.is_null() || right.is_null() {
+        return 0;
+    }
+    let mut index = 0usize;
+    loop {
+        // SAFETY: both pointers are NUL terminated by contract.
+        let a = unsafe { *left.add(index) };
+        let b = unsafe { *right.add(index) };
+        if a != b {
+            return i32::from(a) - i32::from(b);
+        }
+        if a == 0 {
+            return 0;
+        }
+        index += 1;
+    }
+}
+
 /// `abort`.
 ///
 /// A program that calls `abort` has given up; terminating it is the documented

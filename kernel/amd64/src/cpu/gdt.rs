@@ -136,3 +136,10 @@ pub unsafe fn set_kernel_stack(stack_top: u64) {
     let tss = &mut *core::ptr::addr_of_mut!(TSS);
     tss.rsp0 = stack_top;
 }
+
+/// The stack the CPU switches to when an interrupt arrives from ring 3.
+pub fn kernel_stack() -> u64 {
+    // SAFETY: the TSS is written only through `set_kernel_stack`, which the
+    // caller already serialises.
+    unsafe { (*core::ptr::addr_of!(TSS)).rsp0 }
+}

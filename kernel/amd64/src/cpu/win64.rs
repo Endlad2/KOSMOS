@@ -83,9 +83,15 @@ kosmos_win64_call:
     # and 8 bytes of padding that keeps rsp 16 byte aligned at the call.
     sub  rsp, 104
 
-    # Copy the stack arguments.  The user's return address sits at [rbx], so the
-    # fifth argument - the first one passed on the stack - is at [rbx + 8].
-    lea  r11, [rbx + 8]
+    # Copy the stack arguments.
+    #
+    # [rbx] is the return address the thunk's `call` pushed.  Above it the
+    # *caller* reserved the 32 byte shadow space the Windows convention
+    # requires, and only then does the fifth argument begin - so it is at
+    # [rbx + 8 + 32], not [rbx + 8].  Skipping the shadow space reads whatever
+    # the caller happened to keep there, which is a plausible looking integer
+    # and therefore a silent bug rather than a crash.
+    lea  r11, [rbx + 40]
     lea  rdx, [rsp + 32]
     mov  ecx, 8
 1:
