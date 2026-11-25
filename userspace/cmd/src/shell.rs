@@ -124,8 +124,39 @@ impl Shell {
         console::print(">");
     }
 
-    /// Run one command line.
+    /// Run one command line, honouring `>` and `>>` redirection.
+    ///
+    /// Redirection is handled here rather than in each command: the command does
+    /// not know where its output goes, and a built-in that had to would need a
+    /// separate implementation for the redirected case.  Capturing the output
+    /// and writing it afterwards keeps the commands unchanged.
     fn execute(&mut self, line: &str) -> Outcome {
+        if let Some((command, target, append)) = split_redirection(line) {
+            let mut captured = String::new();
+            let outcome = {
+                // SAFETY: single threaded; the capture is installed and removed
+                // around exactly one command.
+                unsafe { console::begin_capture(&mut captured) };
+                let outcome = self.execute_plain(command);
+                unsafe { console::end_capture() };
+                outcome
+            };
+            let data = captured.into_bytes();
+            let ok = if append {
+                console::append_file(target, &data)
+            } else {
+                console::write_file(target, &data)
+            };
+            if !ok {
+                console::println(&alloc::format!("Access is denied - {target}"));
+            }
+            return outcome;
+        }
+        self.execute_plain(line)
+    }
+
+    /// Run one command line without redirection.
+    fn execute_plain(&mut self, line: &str) -> Outcome {
         let tokens = tokenize(line);
         let Some((command, arguments)) = tokens.split_first() else {
             return Outcome::Continue;
@@ -226,6 +257,30 @@ impl Shell {
                 ));
                 Outcome::Continue
             }
+            "COPY" => {
+                self.command_copy(arguments);
+                Outcome::Continue
+            }
+            "DEL" | "ERASE" => {
+                self.command_del(arguments);
+                Outcome::Continue
+            }
+            "MKDIR" | "MD" => {
+                self.command_mkdir(arguments);
+                Outcome::Continue
+            }
+            "RMDIR" | "RD" => {
+                self.command_rmdir(arguments);
+                Outcome::Continue
+            }
+            "REN" | "RENAME" => {
+                self.command_ren(arguments);
+                Outcome::Continue
+            }
+            "MOVE" => {
+                self.command_ren(arguments);
+                Outcome::Continue
+            }
             other => {
                 // Not a built-in: a batch file if it says so, otherwise a
                 // program.  This is where `AUTOEXEC.BAT` and a future
@@ -293,6 +348,114 @@ impl Shell {
             "  {file_count} File(s) {total_bytes} bytes"
         ));
         console::println(&alloc::format!("  {directories} Dir(s)"));
+    }
+
+    /// `COPY`: copy a file.
+    fn command_copy(&mut self, arguments: &[String]) {
+        let (Some(from), Some(to)) = (arguments.first(), arguments.get(1)) else {
+            console::println("The syntax of the command is incorrect.");
+            return;
+        };
+        let Some(data) = files::read(from) else {
+            console::println(&alloc::format!("File not found - {from}"));
+            return;
+        };
+        // A destination that names an existing directory means "same name,
+        // different directory", which is what `COPY A.TXT \TEMP` means.
+        let target = if files::is_directory(to) {
+            let name = from.rsplit('\\').next().unwrap_or(from);
+            let base = to.trim_end_matches('\\');
+            alloc::format!("{base}\\{name}")
+        } else {
+            to.clone()
+        };
+        if console::write_file(&target, &data) {
+            console::println(&alloc::format!("        1 file(s) copied."));
+        } else {
+            console::println("The system cannot find the path specified.");
+        }
+    }
+
+    /// `DEL`: delete files.
+    fn command_del(&mut self, arguments: &[String]) {
+        let Some(pattern) = arguments.first() else {
+            console::println("The syntax of the command is incorrect.");
+            return;
+        };
+        if pattern.contains('*') || pattern.contains('?') {
+            let directory = match pattern.rfind('\\') {
+                Some(0) => String::from("\\"),
+                Some(index) => String::from(&pattern[..index]),
+                None => console::current_directory(),
+            };
+            let wildcard = pattern.rsplit('\\').next().unwrap_or(pattern);
+            let Some(entries) = files::list(&directory) else {
+                console::println("File Not Found");
+                return;
+            };
+            let mut removed = 0usize;
+            for entry in entries {
+                if entry.is_directory || !wildcard_match(wildcard, &entry.name) {
+                    continue;
+                }
+                let path = alloc::format!("{}\\{}", directory.trim_end_matches('\\'), entry.name);
+                if console::delete(&path) {
+                    removed += 1;
+                }
+            }
+            if removed == 0 {
+                console::println("File Not Found");
+            }
+            return;
+        }
+        if console::delete(pattern) {
+            return;
+        }
+        console::println(&alloc::format!("Could Not Find {pattern}"));
+    }
+
+    /// `MKDIR`: create a directory.
+    fn command_mkdir(&mut self, arguments: &[String]) {
+        let Some(path) = arguments.first() else {
+            console::println("The syntax of the command is incorrect.");
+            return;
+        };
+        if !console::create_directory(path) {
+            console::println("A subdirectory or file already exists.");
+        }
+    }
+
+    /// `RMDIR`: remove an empty directory.
+    fn command_rmdir(&mut self, arguments: &[String]) {
+        let Some(path) = arguments.first() else {
+            console::println("The syntax of the command is incorrect.");
+            return;
+        };
+        if !console::remove_directory(path) {
+            console::println("The directory is not empty, or does not exist.");
+        }
+    }
+
+    /// `REN`: rename or move a file.
+    fn command_ren(&mut self, arguments: &[String]) {
+        let (Some(from), Some(to)) = (arguments.first(), arguments.get(1)) else {
+            console::println("The syntax of the command is incorrect.");
+            return;
+        };
+        // `REN` takes a bare name as its destination; `MOVE` takes a path.  A
+        // destination with no separator in it is relative to the source's
+        // directory in both cases, which is the behaviour a user expects.
+        let target = if to.contains('\\') || to.contains(':') {
+            to.clone()
+        } else {
+            match from.rfind('\\') {
+                Some(index) => alloc::format!("{}\\{to}", &from[..index]),
+                None => to.clone(),
+            }
+        };
+        if !console::rename(from, &target) {
+            console::println("The system cannot find the file specified.");
+        }
     }
 
     /// Run an external program, returning its exit code.
@@ -424,7 +587,13 @@ impl Shell {
         console::println("");
         console::println("  CD [path]      Displays or changes the current directory.");
         console::println("  CLS            Clears the screen.");
+        console::println("  COPY from to   Copies one or more files.");
+        console::println("  DEL file       Deletes one or more files.");
         console::println("  DIR [path]     Displays a list of files and subdirectories.");
+        console::println("  MKDIR path     Creates a directory.");
+        console::println("  MOVE from to   Moves a file.");
+        console::println("  REN from to    Renames a file.");
+        console::println("  RMDIR path     Removes an empty directory.");
         console::println("  ECHO [text]    Displays messages.");
         console::println("  EXIT [code]    Quits the command interpreter.");
         console::println("  HELP           Displays this list.");
@@ -497,4 +666,58 @@ fn tokenize(line: &str) -> Vec<String> {
         tokens.push(current);
     }
     tokens
+}
+
+/// Split a line into a command and a redirection target.
+///
+/// Returns the command, the file to write and whether to append.  `>` truncates
+/// and `>>` appends, and the file name is the last word on the line, which is
+/// what every shell does.
+fn split_redirection(line: &str) -> Option<(&str, &str, bool)> {
+    // Look for the operator outside double quotes, so a program can pass `>` as
+    // an argument by quoting it.
+    let bytes = line.as_bytes();
+    let mut quoted = false;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => quoted = !quoted,
+            b'>' if !quoted => {
+                let append = index + 1 < bytes.len() && bytes[index + 1] == b'>';
+                let operator = if append { 2 } else { 1 };
+                let command = line[..index].trim();
+                let target = line[index + operator..].trim();
+                if target.is_empty() {
+                    return None;
+                }
+                // The target must be a single word; anything else is a syntax
+                // error and is better reported as one.
+                if target.split_whitespace().count() != 1 {
+                    return None;
+                }
+                return Some((command, target, append));
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Match a DOS wildcard against a name, case insensitively.
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    if pattern == "*" || pattern == "*.*" {
+        return true;
+    }
+    fn matches(pattern: &[char], name: &[char]) -> bool {
+        match pattern.first() {
+            None => name.is_empty(),
+            Some('*') => (0..=name.len()).any(|skip| matches(&pattern[1..], &name[skip..])),
+            Some('?') => !name.is_empty() && matches(&pattern[1..], &name[1..]),
+            Some(&c) => !name.is_empty() && name[0] == c && matches(&pattern[1..], &name[1..]),
+        }
+    }
+    let pattern: Vec<char> = pattern.chars().flat_map(|c| c.to_lowercase()).collect();
+    let name: Vec<char> = name.chars().flat_map(|c| c.to_lowercase()).collect();
+    matches(&pattern, &name)
 }

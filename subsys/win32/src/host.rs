@@ -105,6 +105,21 @@ pub trait Host {
     /// to be in memory in one piece before it can be mapped.
     fn read_whole_file(&mut self, path: &str) -> Option<Vec<u8>>;
 
+    /// Write a whole file, creating or replacing it.
+    fn write_file(&mut self, path: &str, data: &[u8]) -> bool;
+
+    /// Append to a file, creating it when it does not exist.
+    fn append_file(&mut self, path: &str, data: &[u8]) -> bool;
+
+    /// Create a directory.
+    fn create_directory(&mut self, path: &str) -> bool;
+
+    /// Delete a file or an empty directory.
+    fn remove(&mut self, path: &str) -> bool;
+
+    /// Move or rename a file.
+    fn rename(&mut self, from: &str, to: &str) -> bool;
+
     /// Map `size` bytes of zeroed memory into the calling process and return its
     /// address.
     ///

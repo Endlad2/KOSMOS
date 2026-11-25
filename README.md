@@ -101,10 +101,11 @@ implementation with the Windows calling convention and returns the result.  The
 program never sees kernel code and the kernel never trusts the program's stack.
 
 `cmd.exe` is built for `x86_64-pc-windows-gnu` and linked with no CRT startup,
-no C runtime and no borrowed source.  It implements `CD`, `CLS`, `DIR`, `ECHO`,
-`EXIT`, `HELP`, `PAUSE`, `REM`, `SET`, `TIME`, `TYPE`, `VER` and `VOL`, plus a
-batch interpreter with `GOTO`, labels, `IF EXIST`, `CALL` and `ECHO OFF`, and it
-runs `AUTOEXEC.BAT` at startup.
+no C runtime and no borrowed source.  It implements `CD`, `CLS`, `COPY`, `DEL`,
+`DIR`, `ECHO`, `EXIT`, `HELP`, `MKDIR`, `MOVE`, `PAUSE`, `REM`, `REN`, `RMDIR`,
+`SET`, `TIME`, `TYPE`, `VER` and `VOL`, plus `>` and `>>` redirection and a batch
+interpreter with `GOTO`, labels, `IF EXIST`, `CALL` and `ECHO OFF`.  It runs
+`AUTOEXEC.BAT` at startup and starts other programs through `CreateProcessW`.
 
 ## Status
 
@@ -118,16 +119,18 @@ Working today:
 * Physical and virtual memory management, a kernel heap, per-process address
   spaces with a user/supervisor split
 * Ring 3 with system calls, a kernel stack per thread, and an exit path
-* Read-only FAT32 with long file names, mounted per volume with drive letters
+* FAT32 with long file names: reading, and creating, replacing, appending to and
+  deleting files and directories, mounted per volume with drive letters
 * A PE32+ loader: sections, base relocations, import binding
 * A Win32 subsystem and `cmd.exe` running in ring 3 on both BIOS and UEFI
+* Programs starting other programs, with arguments and exit codes
 
 Not yet:
 
-* Writing to disk; every volume is read only
-* Loading a program other than the one the kernel starts
-* Threads, scheduling, and more than one process
+* Threads and scheduling; programs run to completion one at a time
+* Timestamps on files (there is no wall clock to stamp them with)
 * The native API beyond the handful of functions `kernel32` needs
+* Pipes, `NUL`, and input redirection
 
 See `docs/` for the architecture notes.
 

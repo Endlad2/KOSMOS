@@ -13,7 +13,7 @@
 #![no_std]
 
 use kosmos_block::{BlockDevice, BlockError, SECTOR_SIZE};
-use kosmos_port_io::{inb, insw, outb};
+use kosmos_port_io::{inb, insw, outb, outsw};
 
 const PRIMARY_IO: u16 = 0x1F0;
 const PRIMARY_CTRL: u16 = 0x3F6;
@@ -27,6 +27,10 @@ const ATA_SR_ERR: u8 = 0x01;
 
 const CMD_READ_PIO: u8 = 0x20;
 const CMD_READ_PIO_EXT: u8 = 0x24;
+const CMD_WRITE_PIO: u8 = 0x30;
+const CMD_WRITE_PIO_EXT: u8 = 0x34;
+const CMD_FLUSH_CACHE: u8 = 0xE7;
+const CMD_FLUSH_CACHE_EXT: u8 = 0xEA;
 const CMD_IDENTIFY: u8 = 0xEC;
 
 /// Errors the ATA layer can report.
@@ -247,6 +251,79 @@ impl AtaDrive {
         Ok(())
     }
 
+    /// Write `count` sectors starting at `lba`.
+    ///
+    /// # Safety
+    /// `src` must be valid for `count * 512` bytes of reads, and the caller must
+    /// own the sectors: writing over a file system's metadata corrupts the
+    /// volume, and this layer cannot tell.
+    pub unsafe fn write_sectors(
+        &mut self,
+        lba: u64,
+        count: usize,
+        src: *const u8,
+    ) -> Result<(), AtaError> {
+        if count == 0 {
+            return Ok(());
+        }
+        if lba + count as u64 > self.sectors {
+            return Err(AtaError::OutOfRange);
+        }
+        let mut remaining = count;
+        let mut current_lba = lba;
+        let mut input = src;
+
+        while remaining > 0 {
+            // One PIO command moves at most 256 sectors (128 KiB).
+            let chunk = remaining.min(256);
+            let extended = self.lba48 && (current_lba + chunk as u64) >= (1 << 28);
+
+            self.select(current_lba);
+            self.wait_not_busy()?;
+
+            if extended {
+                outb(self.io + 2, 0); // high byte of the count
+                outb(self.io + 3, ((current_lba >> 24) & 0xFF) as u8);
+                outb(self.io + 4, ((current_lba >> 32) & 0xFF) as u8);
+                outb(self.io + 5, ((current_lba >> 40) & 0xFF) as u8);
+            }
+            outb(self.io + 2, chunk as u8);
+            outb(self.io + 3, (current_lba & 0xFF) as u8);
+            outb(self.io + 4, ((current_lba >> 8) & 0xFF) as u8);
+            outb(self.io + 5, ((current_lba >> 16) & 0xFF) as u8);
+            outb(self.io + 7, if extended { CMD_WRITE_PIO_EXT } else { CMD_WRITE_PIO });
+
+            for _ in 0..chunk {
+                self.wait_drq()?;
+                outsw(self.io, input as *const u16, 256);
+                input = input.add(512);
+            }
+
+            // The drive reports completion of a write only after the data is in
+            // its cache, so the command block has to be polled before the next
+            // one is issued.
+            self.wait_not_busy()?;
+
+            current_lba += chunk as u64;
+            remaining -= chunk;
+        }
+        Ok(())
+    }
+
+    /// Flush the drive's write cache to the medium.
+    ///
+    /// A write that has been acknowledged is not necessarily on the platter.
+    /// Anything that must survive a power cut - a file system's metadata, in
+    /// particular - has to be followed by this.
+    pub fn flush(&mut self) -> Result<(), AtaError> {
+        self.select(0);
+        self.wait_not_busy()?;
+        let extended = self.lba48;
+        // SAFETY: port belongs to the ATA controller.
+        unsafe { outb(self.io + 7, if extended { CMD_FLUSH_CACHE_EXT } else { CMD_FLUSH_CACHE }) };
+        self.wait_not_busy()
+    }
+
     /// Read `count` bytes starting at byte offset `offset` of the disk.
     ///
     /// # Safety
@@ -282,6 +359,24 @@ impl AtaDrive {
 impl BlockDevice for AtaDrive {
     fn sector_size(&self) -> usize {
         SECTOR_SIZE
+    }
+
+    fn write_sectors(&mut self, lba: u64, count: usize, buffer: &[u8]) -> Result<(), BlockError> {
+        if buffer.len() < count * SECTOR_SIZE {
+            return Err(BlockError::BadBuffer);
+        }
+        // SAFETY: the caller guaranteed the buffer is big enough.
+        unsafe { AtaDrive::write_sectors(self, lba, count, buffer.as_ptr()) }.map_err(|error| {
+            match error {
+                AtaError::OutOfRange => BlockError::OutOfRange,
+                AtaError::Timeout => BlockError::Timeout,
+                _ => BlockError::Io,
+            }
+        })
+    }
+
+    fn flush(&mut self) -> Result<(), BlockError> {
+        AtaDrive::flush(self).map_err(|_| BlockError::Io)
     }
 
     fn sector_count(&self) -> u64 {

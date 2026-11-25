@@ -202,3 +202,41 @@ pub fn is_volume_root(path: &str) -> bool {
     let (_, rest) = split_drive(path);
     rest.is_empty() || rest == "\\"
 }
+
+/// Write a whole file, creating or replacing it.
+pub fn write_file(path: &str, data: &[u8]) -> Option<()> {
+    with_path(path, |volume, path| volume.file_system.create_file(path, data).ok())
+}
+
+/// Append to a file, creating it when it does not exist.
+pub fn append_file(path: &str, data: &[u8]) -> Option<()> {
+    with_path(path, |volume, path| volume.file_system.append_file(path, data).ok())
+}
+
+/// Create a directory.
+pub fn create_directory(path: &str) -> Option<()> {
+    with_path(path, |volume, path| volume.file_system.create_directory(path).ok())
+}
+
+/// Delete a file or an empty directory.
+pub fn remove(path: &str) -> Option<()> {
+    with_path(path, |volume, path| volume.file_system.remove(path).ok())
+}
+
+/// Move or rename a file within one volume.
+///
+/// Implemented as copy then delete, which is what a FAT volume requires: an
+/// entry cannot be moved between two directories without being rewritten,
+/// because the name lives in the directory rather than in the file.
+pub fn rename(from: &str, to: &str) -> Option<()> {
+    let data = read_file(from)?;
+    let entry = lookup(from)?;
+    if entry.is_dir() {
+        // Directories are not moved yet: doing it correctly means rewriting
+        // `..` in the moved directory and every entry below it.
+        return None;
+    }
+    write_file(to, &data)?;
+    remove(from)?;
+    Some(())
+}

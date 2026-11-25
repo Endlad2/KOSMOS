@@ -111,6 +111,19 @@ extern "win64" {
         information: *mut ProcessInformation,
     ) -> i32;
 
+    pub fn DeleteFileW(name: *const u16) -> i32;
+    pub fn CreateDirectoryW(name: *const u16, security: *mut core::ffi::c_void) -> i32;
+    pub fn RemoveDirectoryW(name: *const u16) -> i32;
+    pub fn MoveFileW(from: *const u16, to: *const u16) -> i32;
+    pub fn SetEndOfFile(handle: Handle) -> i32;
+
+    pub fn WriteFile(
+        handle: Handle,
+        buffer: *const u8,
+        count: Dword,
+        written: *mut Dword,
+        overlapped: *mut core::ffi::c_void,
+    ) -> i32;
     pub fn GetProcessHeap() -> Handle;
     pub fn HeapAlloc(heap: Handle, flags: Dword, bytes: usize) -> *mut u8;
     pub fn HeapFree(heap: Handle, flags: Dword, block: *mut u8) -> i32;
@@ -212,10 +225,42 @@ pub fn to_wide(text: &str) -> Vec<u16> {
     wide
 }
 
+/// Where output goes while a command is being redirected.
+///
+/// A raw pointer rather than a `&mut` because the console functions are free
+/// functions with no state of their own; the lifetime is bounded by
+/// [`begin_capture`] and [`end_capture`], which are called around exactly one
+/// command on one thread.
+static mut CAPTURE: *mut alloc::string::String = core::ptr::null_mut();
+
+/// Divert output into `buffer` until [`end_capture`].
+///
+/// # Safety
+/// `buffer` must outlive the matching `end_capture`, and captures must not nest.
+pub unsafe fn begin_capture(buffer: &mut alloc::string::String) {
+    CAPTURE = buffer;
+}
+
+/// Stop diverting output.
+///
+/// # Safety
+/// Must follow a matching [`begin_capture`].
+pub unsafe fn end_capture() {
+    CAPTURE = core::ptr::null_mut();
+}
+
 /// Print a string to standard output.
 pub fn print(text: &str) {
     if text.is_empty() {
         return;
+    }
+    // SAFETY: `CAPTURE` is either null or points at a live buffer; see
+    // `begin_capture`.
+    unsafe {
+        if let Some(buffer) = CAPTURE.as_mut() {
+            buffer.push_str(text);
+            return;
+        }
     }
     let wide: Vec<u16> = text.encode_utf16().collect();
     let mut written = 0u32;
@@ -458,3 +503,78 @@ pub fn run_program(program: &str, command_line: &str) -> Option<i32> {
     // SAFETY: the call succeeded, so the exit code is in the last error slot.
     Some(unsafe { GetLastError() } as i32)
 }
+
+/// Access mode: write.
+pub const GENERIC_WRITE: Dword = 0x4000_0000;
+
+/// Disposition: create the file, replacing an existing one.
+const CREATE_ALWAYS: Dword = 2;
+
+/// Write `data` to a file, creating or replacing it.
+pub fn write_file(path: &str, data: &[u8]) -> bool {
+    let wide = to_wide(path);
+    // SAFETY: the path is NUL terminated; the other arguments are the
+    // documented values for "create and write".
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            core::ptr::null_mut(),
+            CREATE_ALWAYS,
+            0,
+            core::ptr::null_mut(),
+        )
+    };
+    if handle as isize == -1 {
+        return false;
+    }
+    let mut written = 0u32;
+    // SAFETY: the handle is valid and the buffer is readable for its length.
+    let ok = unsafe {
+        WriteFile(handle, data.as_ptr(), data.len() as u32, &mut written, core::ptr::null_mut())
+    };
+    // SAFETY: the handle came from `CreateFileW`.
+    unsafe { CloseHandle(handle) };
+    ok != 0 && written as usize == data.len()
+}
+
+/// Append `data` to a file, creating it when it does not exist.
+pub fn append_file(path: &str, data: &[u8]) -> bool {
+    // Read what is there, then write it back with the addition.  A FAT volume
+    // has no way to grow a file in place that is worth the complexity for the
+    // sizes a shell deals with.
+    let mut contents = crate::files::read(path).unwrap_or_default();
+    contents.extend_from_slice(data);
+    write_file(path, &contents)
+}
+
+/// Create a directory.
+pub fn create_directory(path: &str) -> bool {
+    let wide = to_wide(path);
+    // SAFETY: the path is NUL terminated.
+    unsafe { CreateDirectoryW(wide.as_ptr(), core::ptr::null_mut()) != 0 }
+}
+
+/// Delete a file.
+pub fn delete(path: &str) -> bool {
+    let wide = to_wide(path);
+    // SAFETY: the path is NUL terminated.
+    unsafe { DeleteFileW(wide.as_ptr()) != 0 }
+}
+
+/// Delete an empty directory.
+pub fn remove_directory(path: &str) -> bool {
+    let wide = to_wide(path);
+    // SAFETY: the path is NUL terminated.
+    unsafe { RemoveDirectoryW(wide.as_ptr()) != 0 }
+}
+
+/// Move or rename a file.
+pub fn rename(from: &str, to: &str) -> bool {
+    let from = to_wide(from);
+    let to = to_wide(to);
+    // SAFETY: both paths are NUL terminated.
+    unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) != 0 }
+}
+

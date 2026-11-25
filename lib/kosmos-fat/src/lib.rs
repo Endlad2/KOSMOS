@@ -1,9 +1,9 @@
-//! FAT32 file system driver, read only.
+//! FAT32 file system driver.
 //!
-//! KOSMOS only needs to read from disk to start with: the kernel image, the
-//! system DLLs and the programs come from a FAT32 volume, exactly like they
-//! would on a real Windows installation.  Writing comes later, when there is
-//! something worth persisting.
+//! KOSMOS boots from, and stores its programs on, a FAT32 volume - exactly like
+//! the system it replaces.  This crate reads it and, since the shell needs to be
+//! able to create and delete files, writes it as well; [`write`] documents the
+//! write path and the ordering rules it follows.
 //!
 //! # What is supported
 //!
@@ -11,18 +11,27 @@
 //!   subdirectories and long file names,
 //! * both the 32 bit and the "FAT32 with 16 bit fields" layouts that mkfs tools
 //!   produce for small volumes,
-//! * reading files into caller supplied buffers, sector by sector.
+//! * reading files into caller supplied buffers, sector by sector,
+//! * creating, replacing, appending to and deleting files and directories.
 //!
 //! # What is not
 //!
-//! * FAT12 and FAT16, exFAT, writing, defragmentation, bad cluster remapping.
+//! * FAT12 and FAT16, exFAT, defragmentation, bad cluster remapping, file
+//!   timestamps (there is no wall clock to stamp them with).
 //!
-//! The driver never allocates: it keeps a single cluster sized scratch buffer in
-//! the [`Fat32`] value itself, so it can be used before the heap exists.
+//! The driver never allocates for its own use: it keeps a single cluster sized
+//! scratch buffer on the stack, so it can be used before the heap exists.
 
 #![no_std]
 
+// The write path collects cluster chains and directory bytes before writing
+// them, so it needs the heap.  The read path still does not allocate, which is
+// what lets the driver be used before an allocator exists.
+extern crate alloc;
+
 use kosmos_block::{BlockDevice, BlockError, SECTOR_SIZE};
+
+pub mod write;
 
 /// Maximum length of a file name we keep, including the terminating NUL.
 pub const MAX_NAME: usize = 256;
@@ -66,6 +75,22 @@ pub enum FatError {
     BufferTooSmall,
     /// The name is too long.
     NameTooLong,
+    /// The name is not a legal file name.
+    InvalidName,
+    /// A path component is not a directory.
+    NotDirectory,
+    /// The entry is a directory, but a file was expected.
+    IsDirectory,
+    /// The directory still has contents.
+    DirectoryNotEmpty,
+    /// The entry already exists.
+    AlreadyExists,
+    /// The volume has no free clusters.
+    NoSpace,
+    /// A cluster chain contains a cycle or points outside the volume.
+    CorruptChain,
+    /// The offset is outside the file.
+    BadOffset,
 }
 
 impl From<BlockError> for FatError {
@@ -112,23 +137,37 @@ impl DirEntry {
 
 /// A mounted FAT32 volume.
 pub struct Fat32<D: BlockDevice> {
-    device: D,
+    pub(crate) device: D,
     /// Bytes per sector, normally 512.
-    sector_size: usize,
+    pub(crate) sector_size: usize,
     /// Sectors per cluster.
-    sectors_per_cluster: u32,
+    pub(crate) sectors_per_cluster: u32,
     /// First sector of the first FAT.
-    fat_start: u64,
+    pub(crate) fat_start: u64,
     /// First sector of the data region.
-    data_start: u64,
+    pub(crate) data_start: u64,
     /// Root directory cluster.
-    root_cluster: u32,
+    pub(crate) root_cluster: u32,
     /// Number of sectors occupied by one FAT.
-    fat_sectors: u32,
+    pub(crate) fat_sectors: u32,
     /// Number of clusters in the data region.
-    cluster_count: u32,
+    pub(crate) cluster_count: u32,
     /// Size of one cluster in bytes.
-    cluster_len: usize,
+    pub(crate) cluster_len: usize,
+    /// Number of FAT copies the boot sector declares.
+    pub(crate) fat_copies: u32,
+    /// Where the next free cluster search starts.
+    ///
+    /// Without it, allocating `n` clusters would rescan the FAT from the
+    /// beginning `n` times.
+    pub(crate) next_free: u32,
+    /// Sector holding the FSInfo block, or zero when the volume has none.
+    ///
+    /// FSInfo carries the free cluster count and the next free cluster hint.
+    /// They are advisory - a reader that ignores them is still correct - but a
+    /// volume whose FSInfo disagrees with its FAT makes every repair tool
+    /// complain, so the write path keeps it up to date.
+    pub(crate) fsinfo_sector: u64,
 }
 
 impl<D: BlockDevice> Fat32<D> {
@@ -144,6 +183,9 @@ impl<D: BlockDevice> Fat32<D> {
             fat_sectors: 0,
             cluster_count: 0,
             cluster_len: 0,
+            fat_copies: 1,
+            next_free: 2,
+            fsinfo_sector: 0,
         };
 
         let mut boot = [0u8; SECTOR_SIZE];
@@ -200,6 +242,12 @@ impl<D: BlockDevice> Fat32<D> {
         volume.fat_sectors = fat_sectors;
         volume.cluster_count = cluster_count;
         volume.cluster_len = (sectors_per_cluster as usize) * bytes_per_sector;
+        volume.fat_copies = fat_count;
+        volume.next_free = 2;
+        // FSInfo lives at sector 1 when the boot sector says so.
+        let info_sector = u16::from_le_bytes([boot[48], boot[49]]) as u64;
+        volume.fsinfo_sector =
+            if info_sector != 0 && info_sector != 0xFFFF && info_sector < reserved { info_sector } else { 0 };
         Ok(volume)
     }
 
@@ -216,6 +264,21 @@ impl<D: BlockDevice> Fat32<D> {
     /// Size of one cluster in bytes.
     pub fn cluster_size(&self) -> usize {
         self.cluster_len
+    }
+
+    /// The underlying device, mutably.
+    pub fn device_mut(&mut self) -> &mut D {
+        &mut self.device
+    }
+
+    /// Where the next free cluster search starts.
+    pub(crate) fn next_free_hint(&self) -> u32 {
+        self.next_free
+    }
+
+    /// Remember where to start the next free cluster search.
+    pub(crate) fn set_next_free_hint(&mut self, cluster: u32) {
+        self.next_free = cluster;
     }
 
     /// First sector of `cluster`.
@@ -249,6 +312,9 @@ impl<D: BlockDevice> Fat32<D> {
     /// Find an entry by name inside the directory starting at `dir_cluster`.
     fn find_in(&mut self, dir_cluster: u32, name: &str) -> Result<DirEntry, FatError> {
         let mut cluster = dir_cluster;
+        // Accumulates the long name entries that precede each short entry.
+        let mut long = [0u8; MAX_NAME];
+        let mut long_len = 0usize;
         loop {
             let sectors = self.sectors_per_cluster as usize;
             let sector = self.cluster_sector(cluster);
@@ -268,20 +334,36 @@ impl<D: BlockDevice> Fat32<D> {
                     continue;
                 }
                 if entry[11] == ATTR_LFN {
-                    // Long name entries are skipped here; `find_in` matches the
-                    // 8.3 name, which every file on the volume has.
+                    // Collect the long name so a lookup by the name the user
+                    // sees works, not just by the mangled 8.3 one.
+                    collect_lfn(entry, &mut long, &mut long_len);
                     offset += 32;
                     continue;
                 }
                 if entry[11] & ATTR_VOLUME_ID != 0 {
+                    long_len = 0;
                     offset += 32;
                     continue;
                 }
-                if let Some(candidate) = short_name_matches(entry, name) {
-                    if candidate {
-                        return Ok(parse_entry(entry));
+                // A match on either name counts: the short name is what the
+                // volume stores, the long name is what a program asks for.
+                let short_matches = short_name_matches(entry, name) == Some(true);
+                let long_matches =
+                    long_len > 0 && core::str::from_utf8(&long[..long_len]).map(|text| text.eq_ignore_ascii_case(name)).unwrap_or(false);
+                if short_matches || long_matches {
+                    let mut found = parse_entry(entry);
+                    if long_matches {
+                        // Report the name the caller asked for, not the 8.3
+                        // mangling: everything downstream shows the name.
+                        let bytes = long[..long_len].to_vec();
+                        let len = bytes.len().min(MAX_NAME - 1);
+                        found.name = [0; MAX_NAME];
+                        found.name[..len].copy_from_slice(&bytes[..len]);
+                        found.name_len = len;
                     }
+                    return Ok(found);
                 }
+                long_len = 0;
                 offset += 32;
             }
 
@@ -483,8 +565,9 @@ fn collect_lfn(entry: &[u8], name: &mut [u8; MAX_NAME], len: &mut usize) {
     if order == 0 {
         return;
     }
-    // Characters are spread over three runs inside the 32 byte entry.
-    let parts: [(usize, usize); 3] = [(1, 5), (14, 12), (28, 2)];
+    // Characters are spread over three runs inside the 32 byte entry: five,
+    // then six, then two, with the reserved and cluster fields between them.
+    let parts: [(usize, usize); 3] = [(1, 5), (14, 6), (28, 2)];
     let mut buffer = [0u8; 13];
     let mut count = 0usize;
     for (start, length) in parts {

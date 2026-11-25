@@ -245,6 +245,26 @@ impl Host for KernelHost {
         fs::read_file(&self.resolve(path))
     }
 
+    fn write_file(&mut self, path: &str, data: &[u8]) -> bool {
+        fs::write_file(&self.resolve(path), data).is_some()
+    }
+
+    fn append_file(&mut self, path: &str, data: &[u8]) -> bool {
+        fs::append_file(&self.resolve(path), data).is_some()
+    }
+
+    fn create_directory(&mut self, path: &str) -> bool {
+        fs::create_directory(&self.resolve(path)).is_some()
+    }
+
+    fn remove(&mut self, path: &str) -> bool {
+        fs::remove(&self.resolve(path)).is_some()
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> bool {
+        fs::rename(&self.resolve(from), &self.resolve(to)).is_some()
+    }
+
     fn map_user_memory(&mut self, size: usize) -> Option<u64> {
         // Round to whole pages: the heap asks for chunks, and a partial page
         // would leave the rest of it unusable and unmapped.

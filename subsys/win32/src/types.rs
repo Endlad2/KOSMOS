@@ -76,6 +76,14 @@ pub mod error {
     pub const FILENAME_EXCED_RANGE: u32 = 206;
     /// The system cannot find the path specified.
     pub const PATH_NOT_FOUND: u32 = 3;
+    /// The file already exists.
+    pub const FILE_EXISTS: u32 = 80;
+    /// The directory already exists.
+    pub const ALREADY_EXISTS: u32 = 183;
+    /// The directory is not empty.
+    pub const DIR_NOT_EMPTY: u32 = 145;
+    /// The disk is full.
+    pub const DISK_FULL: u32 = 112;
     /// There are no more files.
     pub const NO_MORE_FILES: u32 = 18;
     /// The process cannot access the file because it is being used by another
@@ -154,6 +162,8 @@ pub mod access {
     pub const GENERIC_WRITE: u32 = 0x4000_0000;
     /// Read and write access.
     pub const GENERIC_READ_WRITE: u32 = GENERIC_READ | GENERIC_WRITE;
+    /// Every access right.
+    pub const GENERIC_ALL: u32 = 0x1000_0000;
 }
 
 /// Disposition values used by `CreateFileW`.

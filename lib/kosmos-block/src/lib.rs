@@ -45,6 +45,15 @@ pub trait BlockDevice {
         Err(BlockError::Io)
     }
 
+    /// Flush any write cache to the medium.
+    ///
+    /// A device that has no cache, or that cannot be told to flush, returns
+    /// `Ok`: the contract is "make the data durable if you can", and a device
+    /// that writes through satisfies it already.
+    fn flush(&mut self) -> Result<(), BlockError> {
+        Ok(())
+    }
+
     /// Total capacity in bytes.
     fn capacity(&self) -> u64 {
         self.sector_count() * self.sector_size() as u64

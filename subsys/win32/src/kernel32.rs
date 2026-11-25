@@ -42,6 +42,24 @@ enum Handle {
         /// Total size, needed by `GetFileSize`.
         size: u64,
     },
+    /// A file opened for writing, or created by this process.
+    ///
+    /// The path is kept rather than an open host handle because KOSMOS's file
+    /// system writes whole files: the data is collected here and handed over in
+    /// one piece when the handle is closed.  That is a real design choice, not
+    /// an omission - a FAT volume has no notion of a partially written file, and
+    /// buffering means an interrupted program leaves the old contents intact
+    /// rather than a truncated file.
+    Write {
+        /// Where the file goes.
+        path: String,
+        /// Bytes written so far.
+        contents: Vec<u8>,
+        /// Whether to append rather than replace on close.
+        append: bool,
+        /// Current position, for `SetFilePointer`.
+        position: u64,
+    },
     /// An enumeration started by `FindFirstFileW`.
     Find {
         /// The entries, already collected.
@@ -439,7 +457,7 @@ pub extern "win64" fn GetConsoleScreenBufferInfo(handle: HANDLE, info: *mut CONS
 #[no_mangle]
 pub extern "win64" fn CreateFileW(
     name: LPCWSTR,
-    _access: DWORD,
+    access: DWORD,
     _share: DWORD,
     _security: LPVOID,
     creation: DWORD,
@@ -451,14 +469,40 @@ pub extern "win64" fn CreateFileW(
         return INVALID_HANDLE_VALUE;
     };
 
-    if creation == disposition::CREATE_NEW
+    // A file opened for writing never needs the read path, and a read-only
+    // open never needs the write path, so the two are decided here.
+    let wants_write = access & (access::GENERIC_WRITE | access::GENERIC_ALL) != 0;
+    let creating = creation == disposition::CREATE_NEW
         || creation == disposition::CREATE_ALWAYS
-        || creation == disposition::TRUNCATE_EXISTING
-    {
-        // KOSMOS mounts its volumes read only for now; writing is a later step
-        // and failing loudly is better than pretending it worked.
-        LAST_ERROR.store(error::ACCESS_DENIED, Ordering::Relaxed);
-        return INVALID_HANDLE_VALUE;
+        || creation == disposition::OPEN_ALWAYS;
+    let truncating = creation == disposition::CREATE_ALWAYS || creation == disposition::TRUNCATE_EXISTING;
+
+    if wants_write || creating || truncating {
+        // The disposition decides what an existing file means.
+        let exists = with_host(|host| host.read_whole_file(&path).is_some());
+        if creation == disposition::CREATE_NEW && exists {
+            LAST_ERROR.store(error::FILE_EXISTS, Ordering::Relaxed);
+            return INVALID_HANDLE_VALUE;
+        }
+        if creation == disposition::OPEN_EXISTING && !exists {
+            LAST_ERROR.store(error::FILE_NOT_FOUND, Ordering::Relaxed);
+            return INVALID_HANDLE_VALUE;
+        }
+        // `OPEN_ALWAYS` on an existing file opens it and keeps the contents, so
+        // an append to it works; anything that truncates starts from nothing.
+        let contents = if exists && !truncating {
+            with_host(|host| host.read_whole_file(&path)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let append = contents.clone();
+        let _ = append;
+        return store_handle(Handle::Write {
+            path,
+            contents: if truncating { Vec::new() } else { contents },
+            append: !truncating && creation == disposition::OPEN_ALWAYS,
+            position: 0,
+        });
     }
 
     let Some(id) = with_host(|host| host.open_file(&path)) else {
@@ -540,7 +584,101 @@ pub extern "win64" fn WriteFile(
     if handle == STDOUT_HANDLE || handle == STDERR_HANDLE {
         return WriteConsoleA(handle, buffer as *const u8, count, written, core::ptr::null_mut());
     }
-    fail(FALSE, error::INVALID_HANDLE)
+    if buffer.is_null() {
+        return fail(FALSE, error::INVALID_PARAMETER);
+    }
+    let Some(slot) = slot_of(handle) else {
+        return fail(FALSE, error::INVALID_HANDLE);
+    };
+
+    // SAFETY: the caller promised `count` readable bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(buffer as *const u8, count as usize) };
+
+    // SAFETY: the subsystem is single threaded.
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(HANDLES) };
+    let Some(Some(Handle::Write { contents, position, .. })) = table.get_mut(slot) else {
+        return fail(FALSE, error::INVALID_HANDLE);
+    };
+    // Writing past the end extends the file, exactly as documented.
+    let start = *position as usize;
+    if contents.len() < start + bytes.len() {
+        contents.resize(start + bytes.len(), 0);
+    }
+    contents[start..start + bytes.len()].copy_from_slice(bytes);
+    *position += bytes.len() as u64;
+
+    if !written.is_null() {
+        // SAFETY: the caller supplied an out parameter.
+        unsafe { *written = count };
+    }
+    TRUE
+}
+
+/// `SetEndOfFile`.
+#[no_mangle]
+pub extern "win64" fn SetEndOfFile(handle: HANDLE) -> BOOL {
+    let Some(slot) = slot_of(handle) else {
+        return fail(FALSE, error::INVALID_HANDLE);
+    };
+    // SAFETY: the subsystem is single threaded.
+    let table = unsafe { &mut *core::ptr::addr_of_mut!(HANDLES) };
+    let Some(Some(Handle::Write { contents, position, .. })) = table.get_mut(slot) else {
+        return fail(FALSE, error::INVALID_HANDLE);
+    };
+    contents.truncate(*position as usize);
+    TRUE
+}
+
+/// `DeleteFileW`.
+#[no_mangle]
+pub extern "win64" fn DeleteFileW(name: LPCWSTR) -> BOOL {
+    let Some(path) = resolve_path(name) else {
+        return fail(FALSE, error::INVALID_PARAMETER);
+    };
+    if with_host(|host| host.remove(&path)) {
+        TRUE
+    } else {
+        fail(FALSE, error::FILE_NOT_FOUND)
+    }
+}
+
+/// `CreateDirectoryW`.
+#[no_mangle]
+pub extern "win64" fn CreateDirectoryW(name: LPCWSTR, _security: LPVOID) -> BOOL {
+    let Some(path) = resolve_path(name) else {
+        return fail(FALSE, error::INVALID_PARAMETER);
+    };
+    if with_host(|host| host.create_directory(&path)) {
+        TRUE
+    } else {
+        fail(FALSE, error::ALREADY_EXISTS)
+    }
+}
+
+/// `RemoveDirectoryW`.
+#[no_mangle]
+pub extern "win64" fn RemoveDirectoryW(name: LPCWSTR) -> BOOL {
+    let Some(path) = resolve_path(name) else {
+        return fail(FALSE, error::INVALID_PARAMETER);
+    };
+    if with_host(|host| host.remove(&path)) {
+        TRUE
+    } else {
+        fail(FALSE, error::ACCESS_DENIED)
+    }
+}
+
+/// `MoveFileW`.
+#[no_mangle]
+pub extern "win64" fn MoveFileW(from: LPCWSTR, to: LPCWSTR) -> BOOL {
+    let (Some(from), Some(to)) = (resolve_path(from), resolve_path(to)) else {
+        return fail(FALSE, error::INVALID_PARAMETER);
+    };
+    if with_host(|host| host.rename(&from, &to)) {
+        TRUE
+    } else {
+        fail(FALSE, error::FILE_NOT_FOUND)
+    }
 }
 
 /// `GetFileSize`.
@@ -585,6 +723,20 @@ pub extern "win64" fn CloseHandle(handle: HANDLE) -> BOOL {
         Some(Handle::File { id, .. }) => {
             with_host(|host| host.close_file(id));
             TRUE
+        }
+        Some(Handle::Write { path, contents, append, .. }) => {
+            // The write is committed here: until the handle is closed the file
+            // on disk still has its old contents.
+            let ok = if append {
+                with_host(|host| host.append_file(&path, &contents))
+            } else {
+                with_host(|host| host.write_file(&path, &contents))
+            };
+            if ok {
+                TRUE
+            } else {
+                fail(FALSE, error::ACCESS_DENIED)
+            }
         }
         Some(Handle::Find { .. }) => TRUE,
         None => fail(FALSE, error::INVALID_HANDLE),
