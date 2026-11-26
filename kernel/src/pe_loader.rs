@@ -53,6 +53,58 @@ pub struct LoadedImage {
     pub relocations: usize,
 }
 
+/// Map an image at `base`, returning the frames that back it.
+///
+/// The frames are the caller's to free: a DLL keeps them for the life of the
+/// system, a program gives them back when it exits.  The mapping is user
+/// accessible and writable, because the loader writes the image into it.
+pub fn map_at(
+    image: &[u8],
+    parsed: &kosmos_pe::Image,
+    base: u64,
+) -> Result<Vec<u64>, PeError> {
+    let size = u64::from(parsed.size_of_image);
+    if size == 0 {
+        return Err(PeError::BadData);
+    }
+
+    let pages = size.div_ceil(PAGE_SIZE);
+    let mut mapped = Vec::with_capacity(pages as usize);
+    for index in 0..pages {
+        let frame = match frames::allocate_zeroed() {
+            Some(frame) => frame,
+            None => {
+                release(&mapped);
+                return Err(PeError::TooLarge);
+            }
+        };
+        // SAFETY: the caller promised this range is free in user space.
+        let ok = unsafe {
+            paging::map_page(
+                base + index * PAGE_SIZE,
+                frame,
+                paging::FLAG_PRESENT | paging::FLAG_WRITABLE | paging::FLAG_USER,
+            )
+        };
+        if !ok {
+            // SAFETY: the frame is ours and unused.
+            unsafe { frames::free(frame) };
+            release(&mapped);
+            return Err(PeError::TooLarge);
+        }
+        mapped.push(frame);
+    }
+
+    // SAFETY: the whole image range is mapped and writable in this address
+    // space.
+    let memory = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, size as usize) };
+    if let Err(error) = kosmos_pe::map_image(image, parsed, memory) {
+        release(&mapped);
+        return Err(error);
+    }
+    Ok(mapped)
+}
+
 /// Load a PE image into the current address space.
 ///
 /// The image is mapped at the next free slot in user space and its imports are
@@ -99,44 +151,17 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
     };
     let _ = &mut base;
 
-    // Reserve the address range in user space.  The pages are mapped one at a
-    // time so that a huge page covering the range is split properly.
-    let pages = size.div_ceil(PAGE_SIZE);
-    let mut mapped = Vec::with_capacity(pages as usize);
-    for index in 0..pages {
-        let frame = match frames::allocate_zeroed() {
-            Some(frame) => frame,
-            None => {
-                release(&mapped);
-                return Err(PeError::TooLarge);
-            }
-        };
-        // SAFETY: the range was chosen to be free.
-        let ok = unsafe {
-            paging::map_page(
-                base + index * PAGE_SIZE,
-                frame,
-                paging::FLAG_PRESENT | paging::FLAG_WRITABLE | paging::FLAG_USER,
-            )
-        };
-        if !ok {
-            // SAFETY: the frame is ours and unused.
-            unsafe { frames::free(frame) };
-            release(&mapped);
-            return Err(PeError::TooLarge);
-        }
-        mapped.push(frame);
-    }
+    // Map the image, then relocate it: the address it was linked for and the
+    // address it got are not always the same.
+    let mapped = match map_at(image, &parsed, base) {
+        Ok(mapped) => mapped,
+        Err(error) => return Err(error),
+    };
 
     // SAFETY: the whole image range is mapped and writable in this address
     // space, which is the one the image will run in.
     let memory = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, size as usize) };
 
-    kdebug!("pe: mapping at {base:#x}, {} pages", pages);
-    if let Err(error) = kosmos_pe::map_image(image, &parsed, memory) {
-        release(&mapped);
-        return Err(error);
-    }
     let relocations = match kosmos_pe::apply_relocations(image, &parsed, memory, base) {
         Ok(count) => count,
         Err(error) => {
@@ -152,7 +177,6 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
         (*core::ptr::addr_of_mut!(LOADED)).push((String::from("image"), base, size));
     }
 
-    kdebug!("pe: relocations done ({relocations})");
     let imports = match kosmos_pe::resolve_imports(image, &parsed, memory, base, |module, name| {
         resolve_import(module, name)
     }) {
@@ -181,10 +205,10 @@ fn resolve_import(module: &str, name: ImportName<'_>) -> Option<u64> {
         kwarn!("win32: import by ordinal {} from {module} is not supported", name.ordinal);
         return None;
     };
-    // The import address table receives the address of a *thunk*, not of the
-    // implementation: a user program must enter the kernel through a system
-    // call, never by calling kernel code directly.
-    match crate::thunks::resolve(module, symbol) {
+    // The import address table receives the address of a thunk inside a DLL on
+    // disk, not of the implementation: a user program must enter the kernel
+    // through a system call, never by calling kernel code directly.
+    match crate::dlls::resolve(module, symbol) {
         Some(address) => Some(address),
         None => {
             kerror!("win32: {module}!{symbol} is not implemented");

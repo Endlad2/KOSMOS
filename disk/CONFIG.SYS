@@ -1,0 +1,5 @@
+REM KOSMOS keeps this file for programs that look for it.  Nothing in the
+REM system reads it: the configuration lives in the registry and in
+REM AUTOEXEC.BAT.
+FILES=40
+BUFFERS=20

@@ -48,14 +48,26 @@ impl Environment {
     /// what system it is running on.  Nothing else is invented.
     pub fn standard(directory: &str) -> Self {
         let mut environment = Environment::new();
-        environment.set("PATH", "C:\\;C:\\SYSTEM32");
-        environment.set("COMSPEC", "C:\\CMD.EXE");
+        // The system root, then its SYSTEM32 - the same order Windows uses, and
+        // the reason `hello` finds HELLO.EXE without being told where it is.
+        environment.set("PATH", "C:\\KOSMOS\\SYSTEM32;C:\\KOSMOS");
+        environment.set("COMSPEC", "C:\\KOSMOS\\SYSTEM32\\CMD.EXE");
         environment.set("OS", "KOSMOS");
         environment.set("PROMPT", "$P$G");
         environment.set("TEMP", "C:\\TEMP");
         environment.set("TMP", "C:\\TEMP");
-        environment.set("SYSTEMROOT", "C:\\");
-        environment.set("WINDIR", "C:\\");
+        // The system root is where the operating system is installed, not the
+        // drive root: a program that builds a path from %SYSTEMROOT% expects
+        // %SYSTEMROOT%\\SYSTEM32 to be the directory the DLLs are in.
+        environment.set("SYSTEMROOT", "C:\\KOSMOS");
+        environment.set("WINDIR", "C:\\KOSMOS");
+        environment.set("SystemDrive", "C:");
+        environment.set("SystemRoot", "C:\\KOSMOS");
+        environment.set("USERPROFILE", "C:\\Documents and Settings\\Administrator");
+        environment.set("USERNAME", "Administrator");
+        environment.set("COMPUTERNAME", "KOSMOS");
+        environment.set("ALLUSERSPROFILE", "C:\\Documents and Settings");
+        environment.set("ProgramFiles", "C:\\Program Files");
         environment.set("PROCESSOR_ARCHITECTURE", "AMD64");
         environment.set("CD", directory);
         environment

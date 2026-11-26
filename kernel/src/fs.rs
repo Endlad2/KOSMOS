@@ -23,7 +23,7 @@ use kosmos_fat::{DirEntry, Fat32};
 use kosmos_log::{kinfo, kwarn};
 
 /// A file that marks the volume the system was installed on.
-pub const BOOT_MARKER: &str = "\\CMD.EXE";
+pub const BOOT_MARKER: &str = "\\KOSMOS\\SYSTEM32\\KERNEL32.DLL";
 
 /// The first drive letter handed out.
 const FIRST_LETTER: u8 = b'C';

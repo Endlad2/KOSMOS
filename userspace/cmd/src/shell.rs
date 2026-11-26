@@ -528,21 +528,39 @@ impl Shell {
     fn run_program(&mut self, command: &str, arguments: &[String]) -> Option<i32> {
         // Try the name as given, then with `.EXE` appended: `cmd.exe` accepts
         // `foo` for `foo.exe`.
-        let mut candidates = Vec::with_capacity(2);
-        candidates.push(String::from(command));
-        if !command.to_ascii_uppercase().ends_with(".EXE") {
-            candidates.push(alloc::format!("{command}.EXE"));
-        }
-
         let mut line = String::from(command);
         for argument in arguments {
             line.push(' ');
             line.push_str(argument);
         }
 
-        for candidate in candidates {
-            if files::exists(&candidate) {
-                return console::run_program(&candidate, &line);
+        // The current directory first, then every directory on %PATH%: that is
+        // the search order `cmd.exe` uses, and it is what makes `hello` find
+        // HELLO.EXE in the system directory without a path being typed.
+        let mut directories: Vec<String> = Vec::new();
+        directories.push(String::new()); // the current directory
+        if let Some(path) = self.environment.get("PATH") {
+            for entry in path.split(';') {
+                let entry = entry.trim();
+                if !entry.is_empty() {
+                    directories.push(String::from(entry));
+                }
+            }
+        }
+
+        for directory in directories {
+            for suffix in ["", ".EXE"] {
+                if suffix == ".EXE" && command.to_ascii_uppercase().ends_with(".EXE") {
+                    continue;
+                }
+                let candidate = if directory.is_empty() {
+                    alloc::format!("{command}{suffix}")
+                } else {
+                    alloc::format!("{directory}\\{command}{suffix}")
+                };
+                if files::exists(&candidate) {
+                    return console::run_program(&candidate, &line);
+                }
             }
         }
         None

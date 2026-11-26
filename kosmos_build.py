@@ -384,6 +384,7 @@ def build_bios() -> Path:
     kernel_sectors = (len(kernel_bytes) + SECTOR - 1) // SECTOR if kernel_bytes else 0
     kernel_lba = 1 + stage2_sectors
 
+    build_dlls()
     build_cmd()
     build_hello()
     build_data_disk()
@@ -520,13 +521,99 @@ def build_hello() -> Path:
     return out
 
 
-def build_data_disk() -> Path:
-    """Pack `disk/` into a FAT32 volume the kernel can mount.
+# The system root.  ReactOS installs itself to C:\ReactOS; KOSMOS installs itself
+# to C:\KOSMOS.  Everything the operating system provides lives under here, and
+# the drive root holds only what a user put there.
+SYSTEM_ROOT = "KOSMOS"
 
-    This is the volume the kernel reads programs and data from; on a real
-    installation it would be the system partition.
+# The directories a Windows installation has under its system root.
+#
+# They are created even when they are empty.  A program that looks for
+# %SYSTEMROOT%\INF or %SYSTEMROOT%\SYSTEM32\DRIVERS expects to find it, and a
+# tree containing only the directories we happened to fill looks like a broken
+# installation rather than a small one.
+SYSTEM_DIRECTORIES = [
+    "SYSTEM32",
+    "SYSTEM32/CONFIG",
+    "SYSTEM32/DRIVERS",
+    "SYSTEM32/DRIVERS/ETC",
+    "SYSTEM32/CATROOT",
+    "SYSTEM32/SPOOL",
+    "SYSTEM32/WBEM",
+    "INF",
+    "DRIVERS",
+    "FONTS",
+    "MEDIA",
+    "HELP",
+    "RESOURCES",
+    "WEB",
+    "WINSXS",
+    "APPPATCH",
+    "ASSEMBLY",
+    "CATROOT",
+    "CSC",
+    "DEBUG",
+    "IME",
+    "INSTALLER",
+    "MUI",
+    "PROVISIONING",
+    "REPAIR",
+    "SECURITY",
+    "SETUP",
+    "SRCHASST",
+    "SYSTEM",
+    "TASKS",
+    "TWAIN_32",
+]
+
+# The directories outside the system root, in the order a fresh installation
+# would have them.
+USER_DIRECTORIES = [
+    "Documents and Settings",
+    "Documents and Settings/Administrator",
+    "Documents and Settings/Administrator/Application Data",
+    "Documents and Settings/Administrator/Desktop",
+    "Documents and Settings/Administrator/Favorites",
+    "Documents and Settings/Administrator/My Documents",
+    "Documents and Settings/Administrator/Start Menu",
+    "Documents and Settings/Administrator/Start Menu/Programs",
+    "Program Files",
+    "System Volume Information",
+    "TEMP",
+]
+
+
+def build_dlls() -> Path:
+    """Generate the Win32 DLLs from the subsystem's export tables.
+
+    They are real PE32+ images whose exports are thunks into the kernel; see
+    `tools/mkwin32dlls.py` for why they are generated rather than compiled.
     """
-    step("Data volume")
+    step("Win32 DLLs")
+    output = BUILD / "dlls"
+    ensure_dir(output)
+    run(
+        [
+            sys.executable,
+            str(ROOT / "tools/mkwin32dlls.py"),
+            "--modules", str(SRC / "subsys/win32/src/modules.rs"),
+            "--output", str(output),
+            "--verbose",
+        ],
+        env=CTX.cargo_env(),
+    )
+    return output
+
+
+def build_data_disk() -> Path:
+    """Build the system volume: the ReactOS-shaped tree, with KOSMOS on it.
+
+    The layout is the one a Windows installation has, so that a program which
+    knows where things live on Windows finds them: the system root is
+    `C:\\KOSMOS` rather than `C:\\ReactOS`, and everything below it has the same
+    shape and the same names.
+    """
+    step("System volume")
     image = BUILD / "kosmos-data.img"
     if CTX.dry_run:
         log(f"would write {image}")
@@ -540,13 +627,30 @@ def build_data_disk() -> Path:
     run([tool("mkfs.vfat", Path("/usr/sbin/mkfs.vfat"), Path("/sbin/mkfs.vfat")),
          "-F", "32", "-n", "KOSMOS", str(image)])
 
-    # User space programs are staged next to the data files.
-    for program in ("CMD.EXE", "HELLO.EXE"):
+    # The system root and the directories under it.  `mmd` does not create
+    # parents, so the root itself comes first.
+    mmd(image, SYSTEM_ROOT, ignore_exists=True)
+    for directory in SYSTEM_DIRECTORIES:
+        mmd(image, f"{SYSTEM_ROOT}/{directory}", ignore_exists=True)
+    for directory in USER_DIRECTORIES:
+        mmd(image, directory, ignore_exists=True)
+
+    # The system DLLs, and the programs that live beside them - which is where
+    # Windows puts them and where %SYSTEMROOT%\\SYSTEM32 points.
+    copied = 0
+    dlls = BUILD / "dlls"
+    if dlls.is_dir():
+        for dll in sorted(dlls.glob("*.DLL")):
+            mcopy(image, dll, f"{SYSTEM_ROOT}/SYSTEM32/{dll.name}")
+            copied += 1
+
+    for program in ("CMD.EXE", "HELLO.EXE", "EXPLORER.EXE"):
         staged = BUILD / "userspace" / program
         if staged.is_file():
-            mcopy(image, staged, program)
+            mcopy(image, staged, f"{SYSTEM_ROOT}/SYSTEM32/{program}")
+            copied += 1
 
-    copied = 0
+    # Everything authored by hand, laid out exactly as it appears on the volume.
     if DATA_DIR.is_dir():
         for source in sorted(DATA_DIR.rglob("*")):
             if not source.is_file():
@@ -555,10 +659,10 @@ def build_data_disk() -> Path:
             # Create the directories this file needs, one level at a time.
             parts = relative.parts[:-1]
             for depth in range(1, len(parts) + 1):
-                directory = "/".join(parts[:depth])
-                mmd(image, directory, ignore_exists=True)
+                mmd(image, "/".join(parts[:depth]), ignore_exists=True)
             mcopy(image, source, relative.as_posix())
             copied += 1
+
     log(f"{image.name}: {DATA_IMAGE_SIZE // (1024 * 1024)} MiB FAT32, {copied} files")
     return image
 
@@ -795,13 +899,14 @@ def cmd_test(args: argparse.Namespace) -> int:
     failures = 0
 
     for target in targets:
+        # Always rebuild.  A test that runs against whatever image happened to
+        # be lying around reports on the last build rather than on the code,
+        # which is worse than no test at all.
+        if target == "bios":
+            build_bios()
+        else:
+            build_uefi()
         image = BUILD / ("kosmos-bios.img" if target == "bios" else "kosmos-uefi.img")
-        if not image.is_file():
-            print(f"{image} does not exist, building it first", flush=True)
-            if target == "bios":
-                build_bios()
-            else:
-                build_uefi()
 
         data = BUILD / "kosmos-data.img"
         serial = BUILD / f"test-{target}.log"

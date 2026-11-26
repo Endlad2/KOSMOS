@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod console;
+pub mod dlls;
 pub mod fs;
 pub mod memory;
 pub mod pe_loader;
@@ -63,7 +64,9 @@ use kosmos_log::{kerror, kinfo, kprintln};
 pub fn kmain(boot_info: &'static BootInfo) -> ! {
     console::init();
 
-    kosmos_log::set_max_level(kosmos_log::Level::Warn);
+    // The kernel is verbose while it boots and quiet once a program owns the
+    // console; `loglevel=` on the command line overrides both.
+    kosmos_log::set_max_level(kosmos_log::Level::Debug);
     // `loglevel=debug` on the command line makes the boot verbose.
     for word in boot_info.cmdline().split_whitespace() {
         if let Some(name) = word.strip_prefix("loglevel=") {
@@ -172,18 +175,19 @@ fn syscall_entry(frame: &mut arch::cpu::idt::InterruptFrame) {
 /// imports are bound against the Win32 subsystem, and it runs in ring 3 with
 /// the Windows x64 calling convention.  Nothing about it is special-cased.
 fn run_init() {
-    let Some(image) = fs::read_file("\\CMD.EXE") else {
-        kinfo!("no \\CMD.EXE on the volume, staying in the kernel");
+    let Some(image) = fs::read_file("\\KOSMOS\\SYSTEM32\\CMD.EXE") else {
+        kinfo!("no \\KOSMOS\\SYSTEM32\\CMD.EXE on the volume, staying in the kernel");
         return;
     };
-    kinfo!("\\CMD.EXE: {} bytes", image.len());
+    kinfo!("\\KOSMOS\\SYSTEM32\\CMD.EXE: {} bytes", image.len());
 
-    let command_line = String::from("C:\\CMD.EXE");
+    let command_line = String::from("C:\\KOSMOS\\SYSTEM32\\CMD.EXE");
     win32::init(command_line.clone());
-    if thunks::build().is_none() {
-        kerror!("cannot build the Win32 thunk table");
-        return;
-    }
+    // Number the Win32 functions, then map the DLLs that carry their thunks.
+    // The order matters: the loader patches each thunk with the id it finds
+    // here, so the table has to exist first.
+    thunks::build();
+    dlls::load_all();
 
     let loaded = match pe_loader::load(&image) {
         Ok(loaded) => loaded,
