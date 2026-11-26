@@ -34,6 +34,10 @@ name = "kosmos-block"
 version = "0.1.0"
 
 [[package]]
+name = "kosmos-bmp"
+version = "0.1.0"
+
+[[package]]
 name = "kosmos-bootinfo"
 version = "0.1.0"
 
@@ -95,6 +99,7 @@ version = "0.1.0"
 dependencies = [
  "kosmos-ata",
  "kosmos-block",
+ "kosmos-bmp",
  "kosmos-bootinfo",
  "kosmos-fat",
  "kosmos-kernel-amd64",
@@ -103,6 +108,7 @@ dependencies = [
  "kosmos-port-io",
  "kosmos-rtc",
  "kosmos-serial",
+ "kosmos-splash",
  "kosmos-win32",
 ]
 
@@ -141,6 +147,13 @@ version = "0.1.0"
 dependencies = [
  "kosmos-log",
  "kosmos-port-io",
+]
+
+[[package]]
+name = "kosmos-splash"
+version = "0.1.0"
+dependencies = [
+ "kosmos-bmp",
 ]
 
 [[package]]

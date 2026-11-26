@@ -71,6 +71,23 @@ Both boot paths are first class:
 Both produce the same `kosmos_bootinfo::BootInfo`, so the kernel cannot tell
 them apart.
 
+## The boot screen
+
+![the boot screen](docs/images/boot-screen.png)
+
+The first thing a machine shows: the mark in the middle, five dots below it with
+one lit and moving around the row.  It goes up as soon as there is a framebuffer,
+before anything that could fail, so a machine which then stops shows the user
+*where* rather than a blank screen.
+
+The mark is `media/logo.bmp`, compiled into the kernel - it has to be, because
+the screen appears before the disk is mounted.  `boot_splash=off` on the command
+line skips it.
+
+The drawing lives in `lib/kosmos-splash`, which knows nothing about a
+framebuffer and is tested without one: six unit tests cover the centring, the
+blanking, the dot that moves, and a logo file that fails to parse.
+
 ## The desktop
 
 `explorer.exe` is a PE32+ program like any other: it imports from `user32` and

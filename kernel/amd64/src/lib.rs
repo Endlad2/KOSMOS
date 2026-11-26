@@ -85,3 +85,46 @@ pub fn start_interrupts() {
 pub fn ticks() -> u64 {
     cpu::idt::TICKS.load(core::sync::atomic::Ordering::Relaxed)
 }
+
+/// The frequency the time stamp counter is assumed to run at.
+///
+/// Not measured: the kernel has no way to calibrate it before the timer exists,
+/// and a few percent either way is invisible in an animation.  Three gigahertz
+/// is a safe middle for the hardware this runs on, and being wrong only makes
+/// the boot screen slightly faster or slower than intended - it never makes it
+/// hang.
+const TSC_HZ: u64 = 3_000_000_000;
+
+/// Read the time stamp counter.
+fn rdtsc() -> u64 {
+    let low: u32;
+    let high: u32;
+    // SAFETY: reading the counter changes nothing and is allowed in ring 0.
+    unsafe {
+        core::arch::asm!(
+            "rdtsc",
+            out("eax") low,
+            out("edx") high,
+            options(nostack, preserves_flags)
+        );
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// Wait for roughly this many milliseconds.
+///
+/// Spins on the time stamp counter.  Deliberately independent of interrupts:
+/// the boot screen runs before they are enabled, and a delay that waits for an
+/// interrupt which will never arrive is a hang.  Halting with interrupts off was
+/// exactly that - the boot screen froze on its first frame and stayed frozen.
+///
+/// The trade is that this keeps the CPU busy.  It is used only for the boot
+/// animation, which lasts about a second; everything after that can sleep on the
+/// timer, because by then interrupts are on.
+pub fn delay_millis(millis: u32) {
+    let ticks = (u64::from(millis) * TSC_HZ) / 1000;
+    let start = rdtsc();
+    while rdtsc().wrapping_sub(start) < ticks {
+        core::hint::spin_loop();
+    }
+}

@@ -14,6 +14,8 @@ resolver = "2"
 default-members = [
     "lib/bootinfo",
     "lib/kosmos-log",
+    "lib/kosmos-bmp",
+    "lib/kosmos-splash",
     "lib/kosmos-font",
     "lib/kosmos-port-io",
     "lib/kosmos-serial",
@@ -37,6 +39,8 @@ members = [
     "lib/kosmos-pe",
     "lib/kosmos-syscall",
     "subsys/win32",
+    "lib/kosmos-bmp",
+    "lib/kosmos-splash",
     "lib/kosmos-font",
     "lib/kosmos-port-io",
     "lib/kosmos-serial",
@@ -65,6 +69,8 @@ kosmos-pe = { path = "lib/kosmos-pe" }
 kosmos-win32 = { path = "subsys/win32" }
 kosmos-serial = { path = "lib/kosmos-serial" }
 kosmos-rtc = { path = "lib/kosmos-rtc" }
+kosmos-bmp = { path = "lib/kosmos-bmp" }
+kosmos-splash = { path = "lib/kosmos-splash" }
 
 [profile.dev]
 panic = "abort"

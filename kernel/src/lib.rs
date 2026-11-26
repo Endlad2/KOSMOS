@@ -23,6 +23,7 @@ pub mod memory;
 pub mod pe_loader;
 pub mod process;
 pub mod spawn;
+pub mod splash;
 pub mod syscall;
 pub mod thunks;
 pub mod win32;
@@ -101,6 +102,14 @@ pub fn kmain(boot_info: &'static BootInfo) -> ! {
     let framebuffer = arch::init(boot_info);
     match framebuffer {
         Some(console) => {
+            // The boot screen owns the display until the kernel is ready to
+            // talk on it.  Showing it and then having the log paint over it
+            // would be worse than not showing it at all.
+            splash::show(boot_info.cmdline());
+
+            // Clear before attaching: the log must start on a blank screen, not
+            // on top of the mark.
+            console.clear();
             console::attach_framebuffer(console);
             kinfo!("framebuffer console {}x{} cells", console.columns(), console.rows());
         }

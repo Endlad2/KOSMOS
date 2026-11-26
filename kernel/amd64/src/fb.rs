@@ -480,6 +480,32 @@ impl FramebufferConsole {
         state.cursor_visible = true;
     }
 
+    /// Draw one pixel, clipped to the screen.
+    ///
+    /// The boot screen draws a bitmap through this, so it has to be cheap and
+    /// it has to tolerate coordinates outside the screen - an image near an edge
+    /// must be clipped rather than refused.
+    pub fn pixel(&self, x: i32, y: i32, rgb: Rgb) {
+        if x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
+            return;
+        }
+        let colour = self.pack(rgb);
+        // SAFETY: the coordinates were checked against the framebuffer above.
+        unsafe {
+            let offset = y as usize * self.pitch + x as usize * self.bytes_per_pixel;
+            let address = self.base.add(offset);
+            match self.bytes_per_pixel {
+                4 => core::ptr::write_volatile(address as *mut u32, colour),
+                3 => {
+                    core::ptr::write_volatile(address, (colour & 0xFF) as u8);
+                    core::ptr::write_volatile(address.add(1), ((colour >> 8) & 0xFF) as u8);
+                    core::ptr::write_volatile(address.add(2), ((colour >> 16) & 0xFF) as u8);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Size of the screen in pixels.
     pub fn size(&self) -> (usize, usize) {
         (self.width, self.height)

@@ -1,0 +1,8 @@
+[package]
+name = "kosmos-bmp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reader for the uncompressed bitmaps the system draws"
+
+[dependencies]

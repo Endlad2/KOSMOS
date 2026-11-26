@@ -16,6 +16,8 @@ kosmos-fat.workspace = true
 kosmos-pe.workspace = true
 kosmos-win32.workspace = true
 kosmos-rtc.workspace = true
+kosmos-bmp.workspace = true
+kosmos-splash.workspace = true
 kosmos-kernel-amd64 = { path = "amd64" }
 
 [features]
