@@ -158,8 +158,32 @@ class Session:
         # prompt appearing in the serial log is the signal, not a timer.
         self.wait_for(">", timeout=45)
 
-    def send(self, command):
+    def read_reply(self, timeout=1.0):
+        """Read whatever the monitor has to say, discarding it.
+
+        Commands are acknowledged with a prompt; waiting for it is what keeps
+        the next command from being sent before this one was processed.
+        """
+        self.socket.settimeout(timeout)
+        try:
+            return self.socket.recv(65536)
+        except (socket.timeout, OSError):
+            return b""
+
+    def send(self, command, wait=0.25):
         self.socket.sendall((command + "\n").encode())
+        if wait:
+            time.sleep(wait)
+
+    def press(self, combination):
+        """Send one key, or a chord like `ctrl-esc`.
+
+        `sendkey` takes QEMU's own key names and understands `-` as a chord, so
+        this is a thin pass through - but it exists so a test can say what it
+        means instead of typing the characters of the name.
+        """
+        self.send(f"sendkey {combination}", wait=0.12)
+        time.sleep(0.25)
 
     def type_text(self, text, delay=0.06):
         for character in text:
@@ -187,6 +211,47 @@ class Session:
                 return True
             time.sleep(0.2)
         return False
+
+    def move_to(self, x, y, settle=0.45):
+        """Put the pointer at an absolute position.
+
+        `mouse_move` in the QEMU monitor injects *relative* movement, because
+        that is what a PS/2 mouse reports.  Two consequences shape this:
+
+        * To reach an absolute position the pointer is first driven far past the
+          top left corner, where the guest's driver clamps it to (0, 0), and then
+          moved by exactly the offset wanted.
+        * The controller's queue is one packet deep, so moves sent faster than
+          the guest reads them are dropped.  Each step therefore waits for the
+          guest to catch up, and the step size stays well inside the 255 pixel
+          range one packet can carry.
+        """
+        # A large jump is split by QEMU into many 127 pixel packets, which then
+        # take a while to drain; the wait has to cover the whole burst or the
+        # next move is swallowed by the tail of this one.
+        self.send("mouse_move -4000 -4000")
+        time.sleep(max(settle, 2.5))
+        # Deliberately small steps: a lost packet then costs a few pixels rather
+        # than the whole move.
+        remaining_x, remaining_y = x, y
+        while remaining_x or remaining_y:
+            step_x = max(-40, min(40, remaining_x))
+            step_y = max(-60, min(60, remaining_y))
+            # Read the reply before the next move: the monitor processes commands
+            # one at a time, and this also paces them to the guest's polling.
+            self.send(f"mouse_move {step_x} {step_y}", wait=0.0)
+            self.read_reply()
+            remaining_x -= step_x
+            remaining_y -= step_y
+            time.sleep(settle)
+
+    def click(self, x, y):
+        """Move the pointer to a position and click there."""
+        self.move_to(x, y)
+        self.send("mouse_button 1")
+        time.sleep(0.3)
+        self.send("mouse_button 0")
+        time.sleep(0.8)
 
     def screenshot(self, path):
         """Write a screenshot, given as a path the monitor can parse.
@@ -228,6 +293,14 @@ def main(argv):
     parser.add_argument("--uefi", action="store_true", help="boot over UEFI rather than BIOS")
     parser.add_argument("--script", default="", help="command lines, separated by |")
     parser.add_argument("--shot", help="write a screenshot here")
+    parser.add_argument(
+        "--press", action="append", default=[],
+        help="press a key or chord, such as ctrl-esc; may be repeated",
+    )
+    parser.add_argument(
+        "--click", action="append", default=[],
+        help="click at X,Y before taking the screenshot; may be repeated",
+    )
     parser.add_argument("--serial", default="build/serial.log", help="where the guest's output goes")
     parser.add_argument("--debug-log", help="QEMU interrupt log, for diagnosing a crash")
     parser.add_argument("--quiet", action="store_true", help="do not echo the guest's output")
@@ -247,7 +320,13 @@ def main(argv):
     )
     try:
         for line in arguments.script.split("|"):
-            session.type_line(line)
+            if line:
+                session.type_line(line)
+        for combination in arguments.press:
+            session.press(combination)
+        for click in arguments.click:
+            x, y = click.split(",")
+            session.click(int(x), int(y))
         # Let the last command finish before reading the output.
         time.sleep(1.5)
         if arguments.shot:

@@ -139,8 +139,26 @@ const LEFT_ALT: u8 = 0x38;
 const KEY_BUFFER_LEN: usize = 256;
 
 /// Shared state between the keyboard interrupt and the console reader.
+/// One key press, with the modifiers that were held.
+///
+/// The character alone is not enough: Control and Alt produce no character of
+/// their own, so a chord like Control-Escape has to be reported as the Escape
+/// key *plus* the modifier, or the program on the other end cannot tell it from
+/// a bare Escape.
+#[derive(Clone, Copy, Default)]
+pub struct KeyEvent {
+    /// The character the key produces, already shifted.
+    pub character: u8,
+    /// Whether Control was held.
+    pub control: bool,
+    /// Whether Alt was held.
+    pub alt: bool,
+    /// Whether Shift was held.
+    pub shift: bool,
+}
+
 struct KeyboardState {
-    buffer: [u8; KEY_BUFFER_LEN],
+    buffer: [KeyEvent; KEY_BUFFER_LEN],
     head: usize,
     tail: usize,
     /// Modifier state, maintained by the interrupt.
@@ -160,7 +178,7 @@ struct Keyboard(UnsafeCell<KeyboardState>);
 unsafe impl Sync for Keyboard {}
 
 static KEYBOARD: Keyboard = Keyboard(UnsafeCell::new(KeyboardState {
-    buffer: [0; KEY_BUFFER_LEN],
+    buffer: [KeyEvent { character: 0, control: false, alt: false, shift: false }; KEY_BUFFER_LEN],
     head: 0,
     tail: 0,
     shift: false,
@@ -174,14 +192,63 @@ pub fn handle(irq: u8) {
     match irq {
         0 => {}
         1 => keyboard(),
+        12 => mouse(),
         _ => kdebug!("unhandled IRQ {irq}"),
     }
 }
 
+/// Empty the controller's output buffer, dispatching each byte to the device
+/// that produced it.
+///
+/// The 8042 has a single byte of output buffering.  If an interrupt is missed -
+/// because it arrived while interrupts were disabled, or because the controller
+/// raised the wrong line - that byte stays there and the controller refuses to
+/// deliver anything else, so the pointer freezes.  Draining on a timer as well
+/// as on the interrupt makes the driver immune to a missed edge, which is the
+/// difference between a mouse that stutters and one that stops.
+pub fn drain() {
+    // A bounded loop: a stuck controller must not hang the caller.
+    for _ in 0..64 {
+        let status = super::mouse::status();
+        if status & 0x01 == 0 {
+            return;
+        }
+        // SAFETY: the status register said a byte is waiting.
+        let byte = unsafe { inb(0x60) };
+        if super::mouse::data_is_aux(status) {
+            super::mouse::handle_byte(byte);
+        } else {
+            keyboard_byte(byte);
+        }
+    }
+}
+
+/// IRQ 12: one byte of a mouse packet.
+fn mouse() {
+    // The byte has to be read even if it is not wanted, or the controller stops
+    // reporting.
+    if !super::mouse::data_is_aux(super::mouse::status()) {
+        return;
+    }
+    // SAFETY: the status said the auxiliary channel has data.
+    let byte = unsafe { inb(0x60) };
+    super::mouse::handle_byte(byte);
+}
+
 fn keyboard() {
+    // The keyboard and the mouse share the data port; the status register says
+    // which channel produced the byte.  Reading a mouse byte as a scancode would
+    // type a random character, so it is checked rather than assumed.
+    if super::mouse::data_is_aux(super::mouse::status()) {
+        return;
+    }
     // SAFETY: the 8042 data port is at 0x60 and only IRQ1 reads it here.
     let scancode = unsafe { inb(0x60) };
+    keyboard_byte(scancode);
+}
 
+/// Process one keyboard scan code.
+fn keyboard_byte(scancode: u8) {
     // SAFETY: single producer (this IRQ) and single consumer (the console).
     let state = unsafe { &mut *KEYBOARD.0.get() };
 
@@ -225,7 +292,8 @@ fn keyboard() {
     }
 
     // Control turns a letter into its control code, which is what `Ctrl-C`
-    // means to a terminal.
+    // means to a terminal.  Escape and the function keys keep their own code,
+    // because a chord built from them is a command rather than a character.
     let ch = if state.control && ch.is_ascii_alphabetic() { ch & 0x1F } else { ch };
 
     // Echo printable characters and newlines: the console has no line
@@ -236,23 +304,29 @@ fn keyboard() {
         kosmos_log::write_bytes(&text);
     }
 
+    let event = KeyEvent { character: ch, control: state.control, alt: state.alt, shift: state.shift };
     let next = (state.head + 1) % KEY_BUFFER_LEN;
     if next != state.tail {
-        state.buffer[state.head] = ch;
+        state.buffer[state.head] = event;
         state.head = next;
     }
 }
 
 /// Pop one character from the keyboard buffer.
 pub fn read_char() -> Option<u8> {
+    read_key().map(|event| event.character)
+}
+
+/// The next key press, with its modifiers.
+pub fn read_key() -> Option<KeyEvent> {
     // SAFETY: see `keyboard`.
     unsafe {
         let state = &mut *KEYBOARD.0.get();
         if state.tail == state.head {
             return None;
         }
-        let ch = state.buffer[state.tail];
+        let event = state.buffer[state.tail];
         state.tail = (state.tail + 1) % KEY_BUFFER_LEN;
-        Some(ch)
+        Some(event)
     }
 }

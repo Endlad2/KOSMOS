@@ -62,6 +62,10 @@ use kosmos_log::{kerror, kinfo, kprintln};
 
 /// Kernel entry point, called from `_start` with a fully set up stack.
 pub fn kmain(boot_info: &'static BootInfo) -> ! {
+    // SAFETY: single threaded boot, and this is the only writer.  The block
+    // lives in memory the boot loader reserved for us.
+    unsafe { *core::ptr::addr_of_mut!(BOOT_INFO) = boot_info };
+
     console::init();
 
     // The kernel is verbose while it boots and quiet once a program owns the
@@ -174,14 +178,38 @@ fn syscall_entry(frame: &mut arch::cpu::idt::InterruptFrame) {
 /// `CMD.EXE` is a real Windows PE32+ image: it is mapped by the PE loader, its
 /// imports are bound against the Win32 subsystem, and it runs in ring 3 with
 /// the Windows x64 calling convention.  Nothing about it is special-cased.
+/// The shell a system boots into, when nothing says otherwise.
+const DEFAULT_SHELL: &str = "EXPLORER.EXE";
+
+/// Load and run the shell.
+///
+/// `shell=` on the kernel command line chooses another one, which is how the
+/// text shell is still reachable:
+///
+/// ```text
+/// shell=CMD.EXE
+/// ```
+///
+/// Both are ordinary PE32+ programs; the kernel does not know what either of
+/// them does.
 fn run_init() {
-    let Some(image) = fs::read_file("\\KOSMOS\\SYSTEM32\\CMD.EXE") else {
-        kinfo!("no \\KOSMOS\\SYSTEM32\\CMD.EXE on the volume, staying in the kernel");
+    // The command line decides which shell, and it is read before anything
+    // else so that a broken shell is easy to work around.
+    let mut shell = String::from(DEFAULT_SHELL);
+    for word in boot_command_line().split_whitespace() {
+        if let Some(name) = word.strip_prefix("shell=") {
+            shell = String::from(name);
+        }
+    }
+
+    let path = alloc::format!("\\KOSMOS\\SYSTEM32\\{shell}");
+    let Some(image) = fs::read_file(&path) else {
+        kerror!("no {path} on the volume, staying in the kernel");
         return;
     };
-    kinfo!("\\KOSMOS\\SYSTEM32\\CMD.EXE: {} bytes", image.len());
+    kinfo!("{path}: {} bytes", image.len());
 
-    let command_line = String::from("C:\\KOSMOS\\SYSTEM32\\CMD.EXE");
+    let command_line = alloc::format!("C:\\KOSMOS\\SYSTEM32\\{shell}");
     win32::init(command_line.clone());
     // Number the Win32 functions, then map the DLLs that carry their thunks.
     // The order matters: the loader patches each thunk with the id it finds
@@ -192,21 +220,55 @@ fn run_init() {
     let loaded = match pe_loader::load(&image) {
         Ok(loaded) => loaded,
         Err(error) => {
-            kerror!("cannot load \\CMD.EXE: {error:?}");
+            kerror!("cannot load {path}: {error:?}");
             return;
         }
     };
 
-    // The console now belongs to the program: kernel diagnostics would be
-    // interleaved with its output.  Warnings and errors still get through,
-    // because a problem the user needs to see is worth the disruption.
+    // The screen now belongs to the program: kernel diagnostics would be drawn
+    // over the desktop.  Warnings and errors still get through, because a
+    // problem the user needs to see is worth the disruption.
     kosmos_log::set_max_level(kosmos_log::Level::Warn);
 
-    let code = process::run_image("cmd.exe", loaded.entry, loaded.base, loaded.size);
-    // Report at warn level: the log is quiet by this point, but the exit code of
-    // the last program is exactly the sort of thing a user needs to see.
-    kosmos_log::kwarn!("cmd.exe finished with code {code}");
+    let code = process::run_image(&shell, loaded.entry, loaded.base, loaded.size);
+    kosmos_log::kwarn!("{shell} finished with code {code}");
 }
+
+/// The kernel command line: what the boot loader said, plus `BOOT.CFG`.
+///
+/// The loader's own command line is fixed when it is built, which makes changing
+/// it a rebuild.  A file on the volume can be edited instead, and that is what
+/// makes `shell=` usable - a system whose graphical shell will not start can be
+/// recovered by editing one text file, without a build tool.
+fn boot_command_line() -> String {
+    // SAFETY: the boot information block is installed before `kmain` runs and
+    // never moves.
+    let mut line = unsafe { (*core::ptr::addr_of!(BOOT_INFO)).as_ref() }
+        .map(|info| String::from(info.cmdline()))
+        .unwrap_or_default();
+
+    if let Some(extra) = fs::read_file("\\BOOT.CFG") {
+        if let Ok(text) = core::str::from_utf8(&extra) {
+            // Line by line, because the file is edited by hand and a comment
+            // applies to its own line rather than to the rest of the file.
+            for raw in text.lines() {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                    continue;
+                }
+                for word in trimmed.split_whitespace() {
+                    line.push(' ');
+                    line.push_str(word);
+                }
+            }
+        }
+    }
+    line
+}
+
+/// The boot information block, kept for the parts of the kernel that need it
+/// after initialisation.
+static mut BOOT_INFO: *const BootInfo = core::ptr::null();
 
 /// Show what is on the mounted volume, and read a file back to prove the
 /// driver works end to end.

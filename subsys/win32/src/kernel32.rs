@@ -173,7 +173,7 @@ fn slot_of(handle: HANDLE) -> Option<usize> {
 }
 
 /// Copy a NUL terminated UTF-16 string into a UTF-8 `String`.
-fn wide_to_string(pointer: LPCWSTR) -> Option<String> {
+pub fn wide_to_string(pointer: LPCWSTR) -> Option<String> {
     if pointer.is_null() {
         return None;
     }

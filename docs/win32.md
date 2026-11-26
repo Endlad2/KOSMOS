@@ -23,7 +23,7 @@ program to corrupt something the system depends on.
 
 ## The answer: thunks
 
-KOSMOS puts a *thunk* there.  One page of user-executable code, one stub per
+KOSMOS puts a *thunk* there, inside a real DLL on the volume.  One stub per
 exported function, eight bytes each:
 
 ```
@@ -33,8 +33,17 @@ ret
 ```
 
 The stub is the entire user-mode surface of the Win32 API.  It does one thing:
-it enters the kernel.  `kernel/src/thunks.rs` owns the table; `resolve()` maps
-`kernel32!WriteConsoleW` to the address of the right stub.
+it enters the kernel.
+
+The DLLs are generated rather than compiled: `tools/mkwin32dlls.py` reads the
+export tables in `subsys/win32/src/modules.rs` and writes a PE32+ image whose
+export directory points at the thunks.  That is why `KERNEL32.DLL` is two and a
+half kilobytes - it contains the boundary and nothing else, because the
+implementation is in the kernel and the semantics belong to the subsystem.
+
+`kernel/src/dlls.rs` maps them at boot and answers import resolution from their
+export directories.  A program binds to `KERNEL32.DLL` exactly as it would on
+Windows, and the loader does not care that the code behind it is a system call.
 
 The kernel's system call entry checks `rax` against the thunk base.  A value in
 that range is a Win32 call, not a KOSMOS system call, and takes a different
@@ -42,6 +51,23 @@ path: `kernel/amd64/src/cpu/win64.rs` builds a proper Win64 call frame on the
 *kernel* stack - 32 bytes of shadow space, the stack arguments copied across,
 the register arguments loaded into `rcx`, `rdx`, `r8`, `r9` - and calls the
 implementation.  The result goes back into `rax` and the stub returns.
+
+### Why the kernel patches the ids
+
+The thunk carries a function id, and the kernel owns the numbering.  Rather than
+have the generator and the kernel agree on an order - a standing invitation to
+dispatch a call to the wrong implementation - the loader looks each exported name
+up in the call table and writes the real id into the thunk.  A DLL built from an
+older export list then fails at load time with a missing name, which is a bug
+report, rather than at run time with a crash, which is a mystery.
+
+### Why the DLL a function lives in matters
+
+`FillRect` and `DrawTextW` are in `user32`, not `gdi32`, because that is where
+Windows puts them.  This was discovered the honest way: the linker refused to
+bind them to the wrong DLL, because the program's import table named the right
+one.  Matching the real layout is not pedantry - a program that imports from
+`user32!DrawTextW` cannot run otherwise, and every real program does.
 
 ### Why not call the implementation directly from the stub
 
@@ -66,17 +92,22 @@ nothing measurable and removes the whole class of problem.
 | `subsys/win32/src/types.rs` | the Windows ABI, spelled out: handles, `DWORD`, `WCHAR`, `WIN32_FIND_DATAW`, error codes |
 | `subsys/win32/src/host.rs` | the `Host` trait: everything the subsystem needs from the kernel, and nothing more |
 | `subsys/win32/src/module.rs` | the DLL registry and import resolution |
-| `subsys/win32/src/modules.rs` | the export tables of `kernel32`, `ntdll` and `msvcrt` |
+| `subsys/win32/src/modules.rs` | the export tables of the five DLLs |
+| `subsys/win32/src/user32.rs` | windows, messages, the message loop, the pointer |
+| `subsys/win32/src/gdi32.rs` | device contexts, fills, frames, text |
 | `subsys/win32/src/kernel32.rs` | the Win32 base API |
 | `subsys/win32/src/ntdll.rs` | the native API |
 | `subsys/win32/src/msvcrt.rs` | the C runtime functions a compiled program references |
 | `subsys/win32/src/heap.rs` | the process heap |
 | `subsys/win32/src/unwind.rs` | the structured exception handling stubs |
 | `kernel/src/win32.rs` | the `Host` implementation, on top of KOSMOS |
-| `kernel/src/thunks.rs` | the thunk table |
+| `kernel/src/thunks.rs` | the call numbering |
+| `kernel/src/dlls.rs` | mapping the DLLs and patching their thunks |
+| `tools/mkwin32dlls.py` | generating the DLLs from the export tables |
 | `kernel/src/pe_loader.rs` | mapping a PE image into user space |
 | `kernel/amd64/src/cpu/win64.rs` | the Win64 call frame |
 | `userspace/cmd` | the command interpreter |
+| `userspace/explorer` | the graphical shell: desktop, taskbar, start menu |
 
 The subsystem never touches a disk, a screen or a page table.  It asks the
 kernel through `Host`.  That is what keeps the Windows semantics in one place,

@@ -3,6 +3,7 @@
 pub mod gdt;
 pub mod idt;
 pub mod irq;
+pub mod mouse;
 pub mod pic;
 pub mod pit;
 pub mod syscall;

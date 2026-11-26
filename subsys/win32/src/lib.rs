@@ -36,6 +36,7 @@
 
 extern crate alloc;
 
+pub mod gdi32;
 pub mod heap;
 pub mod host;
 pub mod kernel32;
@@ -44,6 +45,7 @@ pub mod modules;
 pub mod msvcrt;
 pub mod ntdll;
 pub mod types;
+pub mod user32;
 pub mod unwind;
 
 pub use host::{FileInfo, Host};

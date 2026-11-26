@@ -29,6 +29,8 @@ lib/            reusable crates: no binaries, no hardware assumptions
   kosmos-port-io x86 port I/O primitives
   kosmos-serial 16550 UART
   kosmos-font   console bitmap font
+  kosmos-rtc    CMOS real time clock
+  kosmos-pe     PE32+ reader and image mapper
 
 boot/bootloader/   the loader: dispatch + firmware independent logic
   amd64/
@@ -36,7 +38,10 @@ boot/bootloader/   the loader: dispatch + firmware independent logic
     uefi/          uefi-rs application
 
 kernel/            the kernel: dispatch + portable core
-  amd64/           descriptor tables, interrupts, framebuffer console
+  amd64/           descriptor tables, interrupts, framebuffer console, mouse
+subsys/win32/      the Win32 API, in terms of a Host trait
+userspace/         PE32+ programs: cmd, hello, explorer
+disk/              the files that are copied onto the system volume
 ```
 
 `lib/` is not "the library layer" in the sense of a monolithic libc; it is a
@@ -65,6 +70,42 @@ pub use kosmos_bootloader_amd64 as arch;
 
 Everything below that line is portable.  Adding an architecture means adding a
 crate that satisfies the interface, not touching the shared code.
+
+## The system volume
+
+The drive has the shape a Windows installation has, with `\KOSMOS` in place of
+`\ReactOS`:
+
+```
+\KOSMOS\SYSTEM32          the system DLLs and programs
+\KOSMOS\SYSTEM32\CONFIG   the registry hives
+\KOSMOS\SYSTEM32\DRIVERS  kernel drivers
+\KOSMOS\INF, FONTS, ...   the rest of the system root
+\Documents and Settings   user profiles
+\Program Files            installed applications
+\BOOT.INI \CONFIG.SYS ... the files a Windows installation leaves at the root
+```
+
+`kosmos_build.py` builds it from two places: `disk/` for the files authored by
+hand, and the build output for the DLLs and programs.  The list of directories
+lives in `SYSTEM_DIRECTORIES`, so adding one is a one line change.
+
+## The Win32 boundary
+
+The API is implemented in `subsys/win32`, against a `Host` trait that the kernel
+implements once at boot.  That keeps the subsystem free of any knowledge of how
+KOSMOS stores files or draws pixels, and makes it testable against a mock.
+
+A program does not link against the subsystem directly.  It imports from DLLs on
+the volume - `KERNEL32.DLL`, `USER32.DLL` and the rest - which
+`tools/mkwin32dlls.py` generates from the subsystem's export tables.  Each export
+is an eight byte thunk that enters the kernel through `int 0x80`, so the image
+contains the boundary and nothing else.
+
+The kernel still owns the numbering: `kernel/src/dlls.rs` maps the DLLs at boot
+and patches each thunk with the id it finds in the call table.  A DLL built from
+an older export list then fails at load time with a missing name rather than
+dispatching a call to the wrong implementation.
 
 ## The boot protocol
 

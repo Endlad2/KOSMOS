@@ -10,6 +10,7 @@
 //! and on top of a mock in a unit test.
 
 use alloc::string::String;
+use crate::module::with_host;
 use alloc::vec::Vec;
 
 /// One directory entry as the file system sees it.
@@ -25,6 +26,47 @@ pub struct FileInfo {
     pub is_directory: bool,
     /// Whether the entry is read only.
     pub read_only: bool,
+}
+
+/// Wait for the next interrupt, with nothing to do.
+///
+/// The message loop calls this when there is no message: it is the difference
+/// between a system that idles and one that spins.  The host decides how to
+/// wait, because halting is an architecture specific instruction.
+pub fn idle() {
+    with_host(|host| host.idle());
+}
+
+/// One key press, as the window manager sees it.
+#[derive(Clone, Copy, Default)]
+pub struct KeyEvent {
+    /// The character the key produces, already shifted.
+    pub character: u8,
+    /// Whether Control was held.
+    pub control: bool,
+    /// Whether Alt was held.
+    pub alt: bool,
+    /// Whether Shift was held.
+    pub shift: bool,
+}
+
+/// The pointer, as the window manager sees it.
+#[derive(Clone, Copy, Default)]
+pub struct PointerState {
+    /// Horizontal position in pixels.
+    pub x: u32,
+    /// Vertical position in pixels.
+    pub y: u32,
+    /// Left button held.
+    pub left: bool,
+    /// Right button held.
+    pub right: bool,
+    /// Middle button held.
+    pub middle: bool,
+    /// The position changed since the last read.
+    pub moved: bool,
+    /// A button changed since the last read.
+    pub clicked: bool,
 }
 
 /// Services the Win32 subsystem needs from the kernel.
@@ -124,6 +166,40 @@ pub trait Host {
 
     /// The current date and time, or `None` when there is no clock.
     fn system_time(&mut self) -> Option<kosmos_rtc::DateTime>;
+
+    /// Size of the screen in pixels.
+    fn screen_size(&mut self) -> (u32, u32);
+
+    /// Fill a rectangle with a colour, clipped to the screen.
+    ///
+    /// `colour` is a `COLORREF` - `0x00BBGGRR` - which is the order Windows
+    /// uses and the opposite of the order a framebuffer wants, so the host
+    /// converts rather than every caller.
+    fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, colour: u32);
+
+    /// Draw text with its top left corner at `x`, `y`.
+    ///
+    /// `background` of `None` leaves whatever is behind the glyphs alone, which
+    /// is what transparent text means.
+    fn draw_text(&mut self, x: i32, y: i32, text: &str, colour: u32, background: Option<u32>);
+
+    /// The pointer position and button state, clearing the change flags.
+    fn pointer(&mut self) -> PointerState;
+
+    /// A key press, if one is waiting.
+    ///
+    /// Non-blocking: the message loop polls, so that a window that is not
+    /// reading input still gets its timer and its mouse messages.  The
+    /// modifiers travel with the key because Control and Alt produce no
+    /// character of their own, so a chord cannot be recognised from the
+    /// character alone.
+    fn poll_key(&mut self) -> Option<KeyEvent>;
+
+    /// Size of one character cell, in pixels.
+    fn font_size(&mut self) -> (i32, i32);
+
+    /// Wait until an interrupt arrives.
+    fn idle(&mut self);
 
     /// Map `size` bytes of zeroed memory into the calling process and return its
     /// address.

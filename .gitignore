@@ -1,6 +1,11 @@
 # Build output.  Everything here is produced by ./kosmos_build.py.
 /build/
 
+# A target directory left by running `cargo` by hand.  The build tool sets
+# CARGO_TARGET_DIR to a directory under build/, so this only appears when
+# someone bypasses it.
+/target/
+
 # Editor and OS noise.
 *.swp
 *~

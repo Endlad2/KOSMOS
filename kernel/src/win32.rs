@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use kosmos_log::kinfo;
-use kosmos_win32::host::{FileInfo, Host};
+use kosmos_win32::host::{FileInfo, Host, KeyEvent, PointerState};
 
 use crate::fs;
 use crate::memory::frames;
@@ -273,6 +273,81 @@ impl Host for KernelHost {
         kosmos_rtc::Rtc::now()
     }
 
+    fn screen_size(&mut self) -> (u32, u32) {
+        match crate::arch::console() {
+            Some(console) => {
+                let (width, height) = console.size();
+                (width as u32, height as u32)
+            }
+            None => (640, 480),
+        }
+    }
+
+    fn fill_rect(&mut self, x: i32, y: i32, width: i32, height: i32, colour: u32) {
+        if let Some(console) = crate::arch::console() {
+            console.fill(x, y, width, height, colorref_to_rgb(colour));
+        }
+    }
+
+    fn draw_text(&mut self, x: i32, y: i32, text: &str, colour: u32, background: Option<u32>) {
+        if let Some(console) = crate::arch::console() {
+            console.draw_text(
+                x,
+                y,
+                text,
+                colorref_to_rgb(colour),
+                background.map(colorref_to_rgb),
+            );
+        }
+    }
+
+    fn font_size(&mut self) -> (i32, i32) {
+        match crate::arch::console() {
+            Some(console) => {
+                let (width, height) = console.cell_size();
+                (width as i32, height as i32)
+            }
+            None => (6, 8),
+        }
+    }
+
+    fn pointer(&mut self) -> PointerState {
+        let pointer = crate::arch::pointer();
+        // The cursor is drawn by the kernel, not by a program: it has to appear
+        // on top of every window, and a program that forgot to draw it would
+        // leave the user without a pointer.
+        if pointer.moved {
+            if let Some(console) = crate::arch::console() {
+                console.cursor_show(pointer.x, pointer.y);
+            }
+        }
+        PointerState {
+            x: pointer.x,
+            y: pointer.y,
+            left: pointer.left,
+            right: pointer.right,
+            middle: pointer.middle,
+            moved: pointer.moved,
+            clicked: pointer.clicked,
+        }
+    }
+
+    fn poll_key(&mut self) -> Option<KeyEvent> {
+        crate::arch::cpu::irq::read_key().map(|event| KeyEvent {
+            character: event.character,
+            control: event.control,
+            alt: event.alt,
+            shift: event.shift,
+        })
+    }
+
+    fn idle(&mut self) {
+        // SAFETY: interrupts are enabled, and an interrupt is what ends the
+        // halt.
+        unsafe { crate::arch::cpu::enable_interrupts() };
+        crate::arch::cpu::halt();
+    }
+
     fn map_user_memory(&mut self, size: usize) -> Option<u64> {
         // Round to whole pages: the heap asks for chunks, and a partial page
         // would leave the rest of it unusable and unmapped.
@@ -344,4 +419,17 @@ pub fn init(command_line: String) {
     for (module, exports) in kosmos_win32::modules::table() {
         kinfo!("win32: {module}.dll with {} exports", exports.len());
     }
+}
+
+/// Convert a `COLORREF` to the framebuffer's own order.
+///
+/// Windows stores a colour as `0x00BBGGRR` - red in the low byte - because that
+/// is the order the original VGA hardware wanted.  A modern framebuffer is
+/// `0x00RRGGBB`.  The swap lives here so that exactly one place in the system
+/// knows which way round it is.
+fn colorref_to_rgb(colour: u32) -> u32 {
+    let red = colour & 0x0000_00FF;
+    let green = colour & 0x0000_FF00;
+    let blue = colour & 0x00FF_0000;
+    (red << 16) | green | (blue >> 16)
 }

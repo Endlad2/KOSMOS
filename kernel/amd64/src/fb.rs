@@ -29,11 +29,104 @@ struct State {
     cursor_y: usize,
     foreground: Rgb,
     background: Rgb,
+    /// Where the software cursor is, in pixels.
+    cursor_x_pixel: usize,
+    cursor_y_pixel: usize,
+    /// Whether it is currently drawn.
+    cursor_visible: bool,
 }
 
 impl State {
     const fn new() -> Self {
-        Self { cursor_x: 0, cursor_y: 0, foreground: LIGHT_GREY, background: BLACK }
+        Self {
+            cursor_x: 0,
+            cursor_y: 0,
+            foreground: LIGHT_GREY,
+            background: BLACK,
+            cursor_x_pixel: 0,
+            cursor_y_pixel: 0,
+            cursor_visible: false,
+        }
+    }
+}
+
+/// Size of the software cursor, in pixels.
+const CURSOR_WIDTH: usize = 12;
+/// Height of the software cursor, in pixels.
+const CURSOR_HEIGHT: usize = 19;
+
+/// What one pixel of the cursor should be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CursorPixel {
+    /// Nothing: the screen shows through.
+    None,
+    /// The black edge that makes the cursor visible on a light background.
+    Outline,
+    /// The white body.
+    Body,
+}
+
+/// The arrow shape.
+///
+/// Written out as rows rather than computed: a cursor is a picture, and a
+/// picture is clearer as one.
+fn cursor_shape(col: usize, row: usize) -> CursorPixel {
+    // The left edge and the diagonal, with a notch for the tail.
+    const OUTLINE: [u16; CURSOR_HEIGHT] = [
+        0b1000_0000_0000,
+        0b1100_0000_0000,
+        0b1110_0000_0000,
+        0b1111_0000_0000,
+        0b1111_1000_0000,
+        0b1111_1100_0000,
+        0b1111_1110_0000,
+        0b1111_1111_0000,
+        0b1111_1111_1000,
+        0b1111_1111_1100,
+        0b1111_1111_1110,
+        0b1111_1110_0000,
+        0b1111_0110_0000,
+        0b1110_0110_0000,
+        0b1100_0110_0000,
+        0b1000_0110_0000,
+        0b0000_0110_0000,
+        0b0000_0110_0000,
+        0b0000_0110_0000,
+    ];
+    const BODY: [u16; CURSOR_HEIGHT] = [
+        0b0000_0000_0000,
+        0b0100_0000_0000,
+        0b0110_0000_0000,
+        0b0111_0000_0000,
+        0b0111_1000_0000,
+        0b0111_1100_0000,
+        0b0111_1110_0000,
+        0b0111_1111_0000,
+        0b0111_1111_1000,
+        0b0111_1111_1100,
+        0b0111_1111_0000,
+        0b0111_1010_0000,
+        0b0101_0110_0000,
+        0b0000_0110_0000,
+        0b0000_0110_0000,
+        0b0000_0110_0000,
+        0b0000_0110_0000,
+        0b0000_0110_0000,
+        0b0000_0110_0000,
+    ];
+    if row >= CURSOR_HEIGHT || col >= CURSOR_WIDTH {
+        return CursorPixel::None;
+    }
+    // The mask is twelve bits wide, most significant bit leftmost.
+    let bit = 11 - col;
+    let outline = OUTLINE[row] >> bit & 1 == 1;
+    let body = BODY[row] >> bit & 1 == 1;
+    if body {
+        CursorPixel::Body
+    } else if outline {
+        CursorPixel::Outline
+    } else {
+        CursorPixel::None
     }
 }
 
@@ -55,6 +148,8 @@ pub struct FramebufferConsole {
     /// Cursor position and colours change at runtime; everything else is
     /// immutable after construction.
     state: UnsafeCell<State>,
+    /// The pixels the cursor is covering, so hiding it restores the screen.
+    cursor_saved: UnsafeCell<[u32; CURSOR_WIDTH * CURSOR_HEIGHT]>,
 }
 
 // SAFETY: the console owns the framebuffer.  All mutation happens through
@@ -98,6 +193,7 @@ impl FramebufferConsole {
             columns,
             rows,
             state: UnsafeCell::new(State::new()),
+            cursor_saved: UnsafeCell::new([0; CURSOR_WIDTH * CURSOR_HEIGHT]),
         })
     }
 
@@ -142,6 +238,30 @@ impl FramebufferConsole {
                     core::ptr::write_volatile(p.add(2), ((colour >> 16) & 0xFF) as u8);
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Read one pixel.
+    fn pixel_at(&self, x: usize, y: usize) -> u32 {
+        if x >= self.width || y >= self.height {
+            return 0;
+        }
+        // SAFETY: the coordinates are inside the framebuffer.
+        unsafe {
+            let address = self.base.add(y * self.pitch + x * self.bytes_per_pixel);
+            match self.bytes_per_pixel {
+                4 => core::ptr::read_volatile(address as *const u32),
+                3 => {
+                    let b = core::ptr::read_volatile(address);
+                    let g = core::ptr::read_volatile(address.add(1));
+                    let r = core::ptr::read_volatile(address.add(2));
+                    u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
+                }
+                _ => {
+                    let value = core::ptr::read_volatile(address);
+                    u32::from(value) * 0x0101_0101
+                }
             }
         }
     }
@@ -286,6 +406,204 @@ impl FramebufferConsole {
         // SAFETY: see `state`.
         let state = unsafe { self.state() };
         (state.cursor_x, state.cursor_y)
+    }
+
+    /// Hide the software cursor, restoring what was under it.
+    ///
+    /// Every drawing primitive that could reach the cursor calls this first,
+    /// then shows it again afterwards.  Without a backing store that is the only
+    /// way to keep the pointer on top of whatever is being painted, and it costs
+    /// a 12 by 19 copy.
+    pub fn cursor_hide(&self) {
+        // SAFETY: see `state`.
+        let state = unsafe { self.state() };
+        if !state.cursor_visible {
+            return;
+        }
+        let (x, y) = (state.cursor_x_pixel, state.cursor_y_pixel);
+        // SAFETY: the saved pixels belong to this console.
+        let saved = unsafe { &*self.cursor_saved.get() };
+        for row in 0..CURSOR_HEIGHT {
+            for col in 0..CURSOR_WIDTH {
+                let px = x + col;
+                let py = y + row;
+                if px < self.width && py < self.height {
+                    self.put_pixel(px, py, saved[row * CURSOR_WIDTH + col]);
+                }
+            }
+        }
+        state.cursor_visible = false;
+    }
+
+    /// Draw the software cursor at a pixel position.
+    pub fn cursor_show(&self, x: u32, y: u32) {
+        // SAFETY: see `state`.
+        let state = unsafe { self.state() };
+        if state.cursor_visible {
+            self.cursor_hide();
+        }
+        let state = unsafe { self.state() };
+        state.cursor_x_pixel = x as usize;
+        state.cursor_y_pixel = y as usize;
+
+        // Save what is underneath, so hiding restores the screen exactly.
+        // SAFETY: the buffer belongs to this console.
+        let saved = unsafe { &mut *self.cursor_saved.get() };
+        for row in 0..CURSOR_HEIGHT {
+            for col in 0..CURSOR_WIDTH {
+                let px = state.cursor_x_pixel + col;
+                let py = state.cursor_y_pixel + row;
+                saved[row * CURSOR_WIDTH + col] = if px < self.width && py < self.height {
+                    self.pixel_at(px, py)
+                } else {
+                    0
+                };
+            }
+        }
+
+        // The arrow: a black outline with a white body, which is visible on any
+        // background and is the shape everyone recognises.
+        for row in 0..CURSOR_HEIGHT {
+            for col in 0..CURSOR_WIDTH {
+                let inside = cursor_shape(col, row);
+                if inside == CursorPixel::None {
+                    continue;
+                }
+                let colour = match inside {
+                    CursorPixel::Outline => self.pack(BLACK),
+                    CursorPixel::Body => self.pack(WHITE),
+                    CursorPixel::None => continue,
+                };
+                self.put_pixel(state.cursor_x_pixel + col, state.cursor_y_pixel + row, colour);
+            }
+        }
+        state.cursor_visible = true;
+    }
+
+    /// Size of the screen in pixels.
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// Size of one character cell in pixels.
+    pub fn cell_size(&self) -> (usize, usize) {
+        (self.cell_width, self.cell_height)
+    }
+
+    /// Fill a rectangle, clipped to the screen.
+    ///
+    /// Coordinates are signed because a window may be partly off screen, and a
+    /// negative coordinate has to be clamped rather than wrapped.
+    pub fn fill(&self, x: i32, y: i32, width: i32, height: i32, rgb: Rgb) {
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        let left = x.max(0) as usize;
+        let top = y.max(0) as usize;
+        let right = ((x + width).max(0) as usize).min(self.width);
+        let bottom = ((y + height).max(0) as usize).min(self.height);
+        if right <= left || bottom <= top {
+            return;
+        }
+        self.cursor_hide();
+        let colour = self.pack(rgb);
+        let count = right - left;
+
+        // One row at a time, in the widest store the pixel format allows.  The
+        // per-pixel version of this was correct and unusably slow: a full screen
+        // repaint is a million calls, which is long enough that the mouse
+        // controller overflows while the desktop is drawing itself.
+        for row in top..bottom {
+            // SAFETY: the row is inside the framebuffer by construction.
+            unsafe {
+                let start = self.base.add(row * self.pitch + left * self.bytes_per_pixel);
+                match self.bytes_per_pixel {
+                    4 => {
+                        let pixels = start as *mut u32;
+                        // Eight bytes at a time where the colour fits in both
+                        // halves, which it does for every colour a pixel can
+                        // hold.
+                        let pair = u64::from(colour) | u64::from(colour) << 32;
+                        let mut index = 0;
+                        while index + 2 <= count {
+                            core::ptr::write_volatile(pixels.add(index) as *mut u64, pair);
+                            index += 2;
+                        }
+                        while index < count {
+                            core::ptr::write_volatile(pixels.add(index), colour);
+                            index += 1;
+                        }
+                    }
+                    3 => {
+                        for col in 0..count {
+                            let pixel = start.add(col * 3);
+                            core::ptr::write_volatile(pixel, (colour & 0xFF) as u8);
+                            core::ptr::write_volatile(pixel.add(1), ((colour >> 8) & 0xFF) as u8);
+                            core::ptr::write_volatile(pixel.add(2), ((colour >> 16) & 0xFF) as u8);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // SAFETY: see `state`.
+        let state = unsafe { self.state() };
+        let (cx, cy) = (state.cursor_x_pixel as u32, state.cursor_y_pixel as u32);
+        self.cursor_show(cx, cy);
+    }
+
+    /// Draw a string at a pixel position, in the console font.
+    ///
+    /// `background` of `None` leaves the pixels behind the glyphs alone, which
+    /// is what a transparent background means.  Only ASCII is drawn; the font
+    /// has no other glyphs, so anything else becomes a space rather than a
+    /// surprise.
+    pub fn draw_text(&self, x: i32, y: i32, text: &str, rgb: Rgb, background: Option<Rgb>) {
+        self.cursor_hide();
+        let foreground = self.pack(rgb);
+        let background = background.map(|colour| self.pack(colour));
+
+        let mut cursor = x;
+        for character in text.chars() {
+            // The font has ASCII glyphs only, so anything else is drawn as a
+            // space rather than as whatever byte happens to be left over.
+            let byte = if character.is_ascii() { character as u8 } else { b' ' };
+
+            if cursor >= 0 && (cursor as usize) < self.width {
+                let origin_x = cursor as usize;
+                let origin_y = y.max(0) as usize;
+
+                // The whole cell, not just the glyph: the gap to the right and
+                // the descender row belong to it, and an opaque background has
+                // to cover them or a redraw leaves the previous character's
+                // tail behind.
+                for row in 0..self.cell_height {
+                    for col in 0..self.cell_width {
+                        let lit = row < GLYPH_HEIGHT * self.scale
+                            && col < GLYPH_WIDTH * self.scale
+                            && kosmos_font::pixel(
+                                byte,
+                                col / self.scale,
+                                row / self.scale,
+                            );
+                        let colour = match (lit, background) {
+                            (true, _) => foreground,
+                            (false, Some(fill)) => fill,
+                            // Transparent: leave whatever is there.
+                            (false, None) => continue,
+                        };
+                        self.put_pixel(origin_x + col, origin_y + row, colour);
+                    }
+                }
+            }
+            cursor += self.cell_width as i32;
+        }
+        self.cursor_show(
+            // SAFETY: see `state`.
+            unsafe { self.state() }.cursor_x_pixel as u32,
+            unsafe { self.state() }.cursor_y_pixel as u32,
+        );
     }
 
     /// Number of text columns.

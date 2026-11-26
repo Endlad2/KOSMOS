@@ -334,3 +334,222 @@ pub struct SYSTEMTIME {
     /// Milliseconds, always a multiple of the clock's resolution.
     pub wMilliseconds: WORD,
 }
+
+// ---------------------------------------------------------------------------
+// Windowing
+// ---------------------------------------------------------------------------
+
+/// A window handle.
+pub type HWND = *mut core::ffi::c_void;
+/// A device context handle.
+pub type HDC = *mut core::ffi::c_void;
+/// A brush handle.
+pub type HBRUSH = *mut core::ffi::c_void;
+/// A pen handle.
+pub type HPEN = *mut core::ffi::c_void;
+/// Any GDI object.
+pub type HGDIOBJ = *mut core::ffi::c_void;
+/// A colour: `0x00BBGGRR`, red in the low byte, as Windows stores it.
+pub type COLORREF = u32;
+/// A message result.
+pub type LRESULT = isize;
+/// A message parameter.
+pub type WPARAM = usize;
+/// The other message parameter.
+pub type LPARAM = isize;
+
+/// A window procedure.
+pub type WNDPROC = extern "win64" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+/// A point.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct POINT {
+    /// Horizontal position.
+    pub x: i32,
+    /// Vertical position.
+    pub y: i32,
+}
+
+/// A width and a height.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SIZE {
+    /// Width.
+    pub cx: i32,
+    /// Height.
+    pub cy: i32,
+}
+
+/// A message.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MSG {
+    /// The window it is for, or null when it is for the thread.
+    pub hwnd: HWND,
+    /// The message number.
+    pub message: u32,
+    /// First parameter.
+    pub wParam: WPARAM,
+    /// Second parameter.
+    pub lParam: LPARAM,
+    /// When it was posted, in milliseconds.
+    pub time: DWORD,
+    /// Where the pointer was.
+    pub pt: POINT,
+}
+
+/// The description a window class is registered with.
+#[repr(C)]
+pub struct WNDCLASSW {
+    /// Style flags.
+    pub style: u32,
+    /// The window procedure every window of this class uses.
+    pub lpfnWndProc: WNDPROC,
+    /// Extra bytes to allocate after the class structure.
+    pub cbClsExtra: i32,
+    /// Extra bytes to allocate after each window.
+    pub cbWndExtra: i32,
+    /// The instance that owns the class.
+    pub hInstance: HINSTANCE,
+    /// The icon.
+    pub hIcon: LPVOID,
+    /// The cursor.
+    pub hCursor: LPVOID,
+    /// The background brush.
+    pub hbrBackground: HBRUSH,
+    /// The menu name.
+    pub lpszMenuName: LPCWSTR,
+    /// The class name.
+    pub lpszClassName: LPCWSTR,
+}
+
+/// A module instance handle.
+pub type HINSTANCE = *mut core::ffi::c_void;
+
+/// What `BeginPaint` fills in.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PAINTSTRUCT {
+    /// The device context to paint with.
+    pub hdc: HDC,
+    /// Whether the background was erased.
+    pub fErase: BOOL,
+    /// The rectangle that needs painting.
+    pub rcPaint: crate::gdi32::RECT,
+    /// Whether the update region is empty.
+    pub fRestore: BOOL,
+    /// Reserved.
+    pub fIncUpdate: BOOL,
+    /// Reserved.
+    pub rgbReserved: [u8; 32],
+}
+
+/// Window styles.
+pub mod style {
+    /// A child window.
+    pub const CHILD: u32 = 0x4000_0000;
+    /// A popup window: not a child, and not decorated by the parent.
+    pub const POPUP: u32 = 0x8000_0000;
+    /// Visible when created.
+    pub const VISIBLE: u32 = 0x1000_0000;
+    /// Has a title bar.
+    pub const CAPTION: u32 = 0x00C0_0000;
+    /// Has a system menu.
+    pub const SYSMENU: u32 = 0x0008_0000;
+    /// Has a thick frame.
+    pub const THICKFRAME: u32 = 0x0004_0000;
+    /// Can be minimised.
+    pub const MINIMIZEBOX: u32 = 0x0002_0000;
+    /// Can be maximised.
+    pub const MAXIMIZEBOX: u32 = 0x0001_0000;
+    /// Has a vertical scroll bar.
+    pub const VSCROLL: u32 = 0x0020_0000;
+    /// Has a horizontal scroll bar.
+    pub const HSCROLL: u32 = 0x0010_0000;
+    /// The default overlay style for a top level window.
+    pub const OVERLAPPEDWINDOW: u32 =
+        CAPTION | SYSMENU | THICKFRAME | MINIMIZEBOX | MAXIMIZEBOX;
+}
+
+/// Messages.
+pub mod message {
+    /// The window has been created.
+    pub const WM_CREATE: u32 = 0x0001;
+    /// The window should be destroyed.
+    pub const WM_DESTROY: u32 = 0x0002;
+    /// The window has moved.
+    pub const WM_MOVE: u32 = 0x0003;
+    /// The window has been resized.
+    pub const WM_SIZE: u32 = 0x0005;
+    /// The window needs painting.
+    pub const WM_PAINT: u32 = 0x000F;
+    /// The window should close.
+    pub const WM_CLOSE: u32 = 0x0010;
+    /// The background should be erased.
+    pub const WM_ERASEBKGND: u32 = 0x0014;
+    /// The window should stop.
+    pub const WM_QUIT: u32 = 0x0012;
+    /// A key has been pressed.
+    pub const WM_KEYDOWN: u32 = 0x0100;
+    /// A key has been released.
+    pub const WM_KEYUP: u32 = 0x0101;
+    /// A character has been typed.
+    pub const WM_CHAR: u32 = 0x0102;
+    /// A timer has expired.
+    pub const WM_TIMER: u32 = 0x0113;
+    /// The pointer has moved.
+    pub const WM_MOUSEMOVE: u32 = 0x0200;
+    /// The left button has been pressed.
+    pub const WM_LBUTTONDOWN: u32 = 0x0201;
+    /// The left button has been released.
+    pub const WM_LBUTTONUP: u32 = 0x0202;
+    /// The left button has been double clicked.
+    pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    /// The right button has been pressed.
+    pub const WM_RBUTTONDOWN: u32 = 0x0204;
+    /// The right button has been released.
+    pub const WM_RBUTTONUP: u32 = 0x0205;
+    /// The pointer has left the window.
+    pub const WM_MOUSELEAVE: u32 = 0x02A3;
+    /// A system command, such as a shortcut the shell defines.
+    pub const WM_SYSCOMMAND: u32 = 0x0112;
+    /// A user defined message, the first of the range.
+    pub const WM_USER: u32 = 0x0400;
+}
+
+/// `ShowWindow` commands.
+pub mod show {
+    /// Hide the window.
+    pub const HIDE: i32 = 0;
+    /// Show the window at its normal size.
+    pub const NORMAL: i32 = 1;
+    /// Show the window minimised.
+    pub const MINIMIZE: i32 = 6;
+    /// Show the window maximised.
+    pub const MAXIMIZE: i32 = 3;
+    /// Show the window without changing its activation.
+    pub const NOACTIVATE: i32 = 4;
+}
+
+/// `GetSystemMetrics` indices.
+pub mod metric {
+    /// Screen width in pixels.
+    pub const SCREEN_WIDTH: i32 = 0;
+    /// Screen height in pixels.
+    pub const SCREEN_HEIGHT: i32 = 1;
+    /// Width of a vertical scroll bar.
+    pub const VSCROLL_WIDTH: i32 = 2;
+    /// Height of the title bar.
+    pub const CAPTION_HEIGHT: i32 = 4;
+    /// Width of a window border.
+    pub const BORDER_WIDTH: i32 = 5;
+    /// Height of a horizontal scroll bar.
+    pub const HSCROLL_HEIGHT: i32 = 3;
+    /// Width of the mouse cursor.
+    pub const CURSOR_WIDTH: i32 = 13;
+    /// Height of the mouse cursor.
+    pub const CURSOR_HEIGHT: i32 = 14;
+    /// Number of mouse buttons.
+    pub const MOUSE_BUTTONS: i32 = 43;
+}

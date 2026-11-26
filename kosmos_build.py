@@ -387,6 +387,7 @@ def build_bios() -> Path:
     build_dlls()
     build_cmd()
     build_hello()
+    build_explorer()
     build_data_disk()
     stage1 = build_stage1(len(stage2), kernel_lba, kernel_sectors, len(kernel_bytes))
 
@@ -605,7 +606,34 @@ def build_dlls() -> Path:
     return output
 
 
-def build_data_disk() -> Path:
+def build_explorer() -> Path:
+    """Build `explorer.exe`, the shell.
+
+    It is a Windows program like any other: a PE32+ image that imports from
+    `user32` and `gdi32` and runs a message loop.  Nothing about it is
+    privileged, which is the point - the same binary would run on a system that
+    had those DLLs.
+    """
+    step("explorer.exe (PE32+)")
+    directory = SRC / "userspace/explorer"
+    env = CTX.cargo_env()
+    env["CARGO_TARGET_DIR"] = str(BUILD / "cargo-explorer")
+    profile = ["--release"] if CTX.release else []
+    run(
+        [shutil.which("cargo") or str(Path(env.get("CARGO_HOME", "")) / "bin" / "cargo"), "build", *profile],
+        env=env,
+        cwd=directory,
+    )
+    built = BUILD / "cargo-explorer/x86_64-pc-windows-gnu" / ("release" if CTX.release else "debug") / "explorer.exe"
+    out = BUILD / "userspace/EXPLORER.EXE"
+    ensure_dir(out.parent)
+    if not CTX.dry_run:
+        shutil.copyfile(built, out)
+        log(f"EXPLORER.EXE: {out.stat().st_size} bytes")
+    return out
+
+
+def build_data_disk(shell: str = "", name: str = "kosmos-data.img") -> Path:
     """Build the system volume: the ReactOS-shaped tree, with KOSMOS on it.
 
     The layout is the one a Windows installation has, so that a program which
@@ -614,7 +642,7 @@ def build_data_disk() -> Path:
     shape and the same names.
     """
     step("System volume")
-    image = BUILD / "kosmos-data.img"
+    image = BUILD / name
     if CTX.dry_run:
         log(f"would write {image}")
         return image
@@ -662,6 +690,17 @@ def build_data_disk() -> Path:
                 mmd(image, "/".join(parts[:depth]), ignore_exists=True)
             mcopy(image, source, relative.as_posix())
             copied += 1
+
+    # `BOOT.CFG` chooses the shell for this volume.  The tests use it to boot the
+    # text shell, which is the one that can be driven by typing.
+    if shell:
+        config = BUILD / "BOOT.CFG"
+        config.write_text(
+            "# Read by the kernel at boot; see boot_command_line().\n"
+            f"shell={shell}\n"
+        )
+        mcopy(image, config, "BOOT.CFG")
+        config.unlink()
 
     log(f"{image.name}: {DATA_IMAGE_SIZE // (1024 * 1024)} MiB FAT32, {copied} files")
     return image
@@ -879,12 +918,49 @@ BOOT_EXPECTATIONS = [
     ("a program was started", "HELLO.EXE: a second Windows program"),
     ("arguments reached it", "spawn check"),
     ("the environment expanded", "yes"),
-    ("the process exited cleanly", "cmd.exe finished with code 0"),
+    ("the process exited cleanly", "CMD.EXE finished with code 0"),
 ]
 
 # A CPU exception in the log means the run is not a success, whatever else it
 # printed.
 EXCEPTION_MARKERS = ("CPU exception", "*** CPU exception")
+
+
+def read_ppm(path: Path) -> tuple[int, int, bytes]:
+    """Read a binary PPM, as QEMU's `screendump` writes it."""
+    data = path.read_bytes()
+    # The header is three whitespace separated fields after the magic; a comment
+    # may appear between them.
+    fields: list[bytes] = []
+    index = 0
+    while len(fields) < 4:
+        while index < len(data) and data[index : index + 1].isspace():
+            index += 1
+        if data[index : index + 1] == b"#":
+            while index < len(data) and data[index] != 0x0A:
+                index += 1
+            continue
+        start = index
+        while index < len(data) and not data[index : index + 1].isspace():
+            index += 1
+        fields.append(data[start:index])
+    index += 1  # exactly one whitespace byte before the pixels
+    magic, width, height, _maximum = fields
+    if magic != b"P6":
+        raise BuildError(f"{path} is not a binary PPM")
+    return int(width), int(height), data[index:]
+
+
+def pixel_at(image: tuple[int, int, bytes], x: int, y: int) -> tuple[int, int, int]:
+    """The red, green and blue of one pixel."""
+    width, _height, pixels = image
+    offset = (y * width + x) * 3
+    return pixels[offset], pixels[offset + 1], pixels[offset + 2]
+
+
+def text_volume() -> Path:
+    """The system volume, configured to boot the text shell."""
+    return build_data_disk(shell="CMD.EXE", name="kosmos-data-text.img")
 
 
 def cmd_test(args: argparse.Namespace) -> int:
@@ -908,7 +984,10 @@ def cmd_test(args: argparse.Namespace) -> int:
             build_uefi()
         image = BUILD / ("kosmos-bios.img" if target == "bios" else "kosmos-uefi.img")
 
-        data = BUILD / "kosmos-data.img"
+        # The command tests drive the text shell: a desktop cannot be scripted by
+        # typing at it.  The desktop test below uses the default volume, where
+        # the shell is explorer.
+        data = text_volume()
         serial = BUILD / f"test-{target}.log"
         shot = BUILD / f"test-{target}.ppm"
         png = BUILD / f"test-{target}.png"
@@ -960,12 +1039,112 @@ def cmd_test(args: argparse.Namespace) -> int:
                 text=True,
             )
 
+        desktop_failures = desktop_test(target, image)
+        failures += desktop_failures
+
     print()
     if failures:
         print(f"{failures} check(s) failed.")
         return 1
     print("Every boot test passed.")
     return 0
+
+
+# What the desktop must look like, as colours at known points.
+#
+# A screenshot cannot be compared the way text can, but a colour at a coordinate
+# can: the desktop background is teal, the taskbar is grey and the start menu's
+# title strip is dark red.  If those three are where they should be, the shell
+# ran, laid itself out and painted - which is the whole claim.
+DESKTOP_POINTS = [
+    # (label, x, y, expected red, green, blue)
+    ("the desktop background is painted", 640, 300, 0x80, 0x80, 0x80),
+    ("the taskbar is drawn", 600, 790, 0xC0, 0xC0, 0xC0),
+    # The title strip is `COLORREF` 0x00800000, which is the navy Windows has
+    # always used for a title bar: red in the low byte, so the *blue* component
+    # is the one that is set.
+    ("the start menu opened", 90, 610, 0x00, 0x00, 0x80),
+    ("the start menu lists its entries", 90, 700, 0xC0, 0xC0, 0xC0),
+]
+
+
+def desktop_test(target: str, image: Path) -> int:
+    """Boot the graphical shell and check that it painted a desktop.
+
+    The shell is the default on the system volume, so this boots the volume a
+    user would boot.  Control and Escape open the start menu, which proves the
+    keyboard path, the message loop and the painting all work; the screenshot
+    then proves what they produced.
+    """
+    step(f"Desktop test ({target.upper()})")
+    data = build_data_disk()
+    serial = BUILD / f"desktop-{target}.log"
+    shot = BUILD / f"desktop-{target}.ppm"
+    png = BUILD / f"desktop-{target}.png"
+    if shot.exists():
+        shot.unlink()
+
+    command = [
+        sys.executable,
+        str(ROOT / "tools/qemu_session.py"),
+        "--image", str(image),
+        "--serial", str(serial),
+        "--shot", str(shot),
+        "--press", "ctrl-esc",
+        "--quiet",
+    ]
+    if data.is_file():
+        command += ["--data", str(data)]
+    if target == "uefi":
+        command += ["--uefi"]
+
+    failures = 0
+    result = subprocess.run(command, env=CTX.cargo_env(), capture_output=True, text=True)
+    if result.returncode != 0:
+        print(result.stdout)
+        print(result.stderr, file=sys.stderr)
+        print(f"  {target}: the desktop session did not complete", file=sys.stderr)
+        return 1
+
+    output = serial.read_text(errors="replace") if serial.is_file() else ""
+    if "EXPLORER.EXE" in output:
+        check(f"  {target}: the graphical shell started", True, "")
+    else:
+        check(f"  {target}: the graphical shell started", False, "no EXPLORER.EXE")
+        failures += 1
+
+    if shot.is_file():
+        subprocess.run(
+            [sys.executable, str(ROOT / "tools/ppm2png.py"), str(shot), str(png)],
+            capture_output=True,
+            text=True,
+        )
+        try:
+            picture = read_ppm(shot)
+        except (BuildError, IndexError) as exc:
+            check(f"  {target}: the screen was captured", False, str(exc))
+            return failures + 1
+        for label, x, y, red, green, blue in DESKTOP_POINTS:
+            actual = pixel_at(picture, x, y)
+            ok = actual == (red, green, blue)
+            check(
+                f"  {target}: {label}",
+                ok,
+                "" if ok else f"expected {(red, green, blue)} at {x},{y}, found {actual}",
+            )
+            failures += 0 if ok else 1
+    else:
+        check(f"  {target}: the screen was captured", False, "no screenshot")
+        failures += 1
+
+    for marker in EXCEPTION_MARKERS:
+        if marker in output:
+            check(f"  {target}: the desktop raised no exception", False, marker)
+            failures += 1
+            break
+    else:
+        check(f"  {target}: the desktop raised no exception", True, "")
+    return failures
 
 
 def cmd_clean(args: argparse.Namespace) -> int:

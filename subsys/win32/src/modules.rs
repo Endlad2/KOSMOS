@@ -102,9 +102,76 @@ static MSVCRT: &[Export] = &[
     export!("exit", crate::msvcrt::exit),
 ];
 
+/// `user32.dll` exports.
+///
+/// The windowing layer: classes, windows, the message loop and the pointer.
+static USER32: &[Export] = &[
+    export!("RegisterClassW", crate::user32::RegisterClassW),
+    export!("CreateWindowExW", crate::user32::CreateWindowExW),
+    export!("DestroyWindow", crate::user32::DestroyWindow),
+    export!("ShowWindow", crate::user32::ShowWindow),
+    export!("UpdateWindow", crate::user32::UpdateWindow),
+    export!("InvalidateRect", crate::user32::InvalidateRect),
+    export!("GetMessageW", crate::user32::GetMessageW),
+    export!("PeekMessageW", crate::user32::PeekMessageW),
+    export!("TranslateMessage", crate::user32::TranslateMessage),
+    export!("DispatchMessageW", crate::user32::DispatchMessageW),
+    export!("PostQuitMessage", crate::user32::PostQuitMessage),
+    export!("PostMessageW", crate::user32::PostMessageW),
+    export!("SendMessageW", crate::user32::SendMessageW),
+    export!("DefWindowProcW", crate::user32::DefWindowProcW),
+    export!("BeginPaint", crate::user32::BeginPaint),
+    export!("EndPaint", crate::user32::EndPaint),
+    export!("GetClientRect", crate::user32::GetClientRect),
+    export!("GetWindowRect", crate::user32::GetWindowRect),
+    export!("GetSystemMetrics", crate::user32::GetSystemMetrics),
+    export!("SetWindowTextW", crate::user32::SetWindowTextW),
+    export!("GetWindowTextW", crate::user32::GetWindowTextW),
+    export!("SetFocus", crate::user32::SetFocus),
+    export!("GetFocus", crate::user32::GetFocus),
+    export!("GetCursorPos", crate::user32::GetCursorPos),
+    export!("SetCursorPos", crate::user32::SetCursorPos),
+    export!("LoadCursorW", crate::user32::LoadCursorW),
+    export!("SetCursor", crate::user32::SetCursor),
+    export!("GetModuleHandleW", crate::user32::GetModuleHandleW),
+    export!("MessageBoxW", crate::user32::MessageBoxW),
+    // Painting helpers that take a rectangle.  These live in user32 on Windows,
+    // not gdi32, and a program's import table says so - which is how this was
+    // discovered: the linker refused to bind them to the wrong DLL.
+    export!("FillRect", crate::gdi32::FillRect),
+    export!("FrameRect", crate::gdi32::FrameRect),
+    export!("DrawTextW", crate::gdi32::DrawTextW),
+    export!("BeginPaint", crate::user32::BeginPaint),
+    export!("EndPaint", crate::user32::EndPaint),
+    export!("GetDC", crate::gdi32::GetDC),
+    export!("ReleaseDC", crate::gdi32::ReleaseDC),
+];
+
+/// `gdi32.dll` exports.
+///
+/// Drawing: rectangles, frames, text and the device contexts they go into.
+static GDI32: &[Export] = &[
+    export!("CreateSolidBrush", crate::gdi32::CreateSolidBrush),
+    export!("CreatePen", crate::gdi32::CreatePen),
+    export!("DeleteObject", crate::gdi32::DeleteObject),
+    export!("SelectObject", crate::gdi32::SelectObject),
+    export!("Rectangle", crate::gdi32::Rectangle),
+    export!("PatBlt", crate::gdi32::PatBlt),
+    export!("SetTextColor", crate::gdi32::SetTextColor),
+    export!("SetBkColor", crate::gdi32::SetBkColor),
+    export!("SetBkMode", crate::gdi32::SetBkMode),
+    export!("TextOutW", crate::gdi32::TextOutW),
+    export!("GetTextExtentPoint32W", crate::gdi32::GetTextExtentPoint32W),
+];
+
 /// Every module KOSMOS provides, as `(name, exports)`.
-static MODULES: &[(&str, &[Export])] =
-    &[("kernel32", KERNEL32), ("ntdll", NTDLL), ("msvcrt", MSVCRT)];
+static MODULES: &[(&str, &[Export])] = &[
+    ("kernel32", KERNEL32),
+    ("ntdll", NTDLL),
+    ("msvcrt", MSVCRT),
+    ("user32", USER32),
+    ("gdi32", GDI32),
+];
 
 /// Every module KOSMOS provides.
 pub fn table() -> &'static [(&'static str, &'static [Export])] {

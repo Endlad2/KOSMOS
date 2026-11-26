@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "kosmos-explorer"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The KOSMOS shell: desktop, taskbar and start menu"
+
+[[bin]]
+name = "explorer"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+kosmos-cmd = { path = "../cmd" }
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true

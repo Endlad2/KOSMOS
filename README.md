@@ -71,6 +71,29 @@ Both boot paths are first class:
 Both produce the same `kosmos_bootinfo::BootInfo`, so the kernel cannot tell
 them apart.
 
+## The desktop
+
+`explorer.exe` is a PE32+ program like any other: it imports from `user32` and
+`gdi32` and runs a message loop.  Nothing about it is privileged, and the same
+binary would run on a system that had those DLLs.
+
+```
+\KOSMOS\SYSTEM32\EXPLORER.EXE    the shell
+\KOSMOS\SYSTEM32\USER32.DLL      windows, messages, the pointer
+\KOSMOS\SYSTEM32\GDI32.DLL       fills, frames, text
+```
+
+It draws the desktop background, the icons from
+`\Documents and Settings\Administrator\Desktop`, a taskbar with a working clock
+and a start menu.  Control and Escape opens the menu; the mouse drives it when
+there is a mouse.
+
+The window manager has no per-window backing store: a window paints into the
+screen clipped to its own rectangle, and asks to be repainted when something
+covering it goes away.  For a shell at this size that is the right trade - a
+backing store costs a screen sized allocation per window and buys nothing until
+there are overlapping windows being dragged.
+
 ## Building
 
 ```sh
@@ -121,15 +144,27 @@ $ ./kosmos_build.py test all
   [ok  ]   bios: dir listed the volume
   ...
   [ok  ]   bios: no CPU exception
+==> Desktop test (BIOS)
+  [ok  ]   bios: the graphical shell started
+  [ok  ]   bios: the desktop background is painted
+  [ok  ]   bios: the taskbar is drawn
+  [ok  ]   bios: the start menu opened
+  [ok  ]   bios: the start menu lists its entries
+  [ok  ]   bios: the desktop raised no exception
 ==> Boot test (UEFI)
   ...
 Every boot test passed.
 ```
 
-The comparison is on text, not on a screenshot: text can be compared and a
-picture cannot.  A screenshot is still written to `build/test-<target>.png` for a
-human to look at.  `tools/qemu_session.py` is the harness, and it is a normal
-program that can be pointed at any image and any script.
+The command tests compare text, because text can be compared.  The desktop test
+compares colours at known coordinates, because a picture cannot be compared but
+"the desktop background is teal at 640,300" can - and that single claim is backed
+by the shell having started, laid itself out and painted.  Both screenshots are
+written to `build/` for a human to look at.
+
+`tools/qemu_session.py` is the harness: it boots an image, types on the emulated
+keyboard, moves the pointer, presses key combinations and reads the serial log.
+It is a normal program that can be pointed at any image and any script.
 
 ## The Windows personality
 
@@ -137,11 +172,19 @@ KOSMOS does not reimplement Windows; it presents the Win32 API to programs that
 expect it.  The pieces are deliberately separate:
 
 ```
-subsys/win32      the API: kernel32, ntdll, msvcrt, a module registry
-kernel/src/thunks the boundary: every import becomes a system call
+subsys/win32      the API: kernel32, user32, gdi32, ntdll, msvcrt
+kernel/src/thunks the call numbering
+kernel/src/dlls   the DLLs on disk, mapped and bound at boot
 kernel/src/pe_loader   mapping a PE image into user space
 userspace/cmd     cmd.exe itself, a PE32+ program with no C runtime
+userspace/explorer the shell: desktop, taskbar, start menu
+tools/mkwin32dlls.py   generating the DLLs from the export tables
 ```
+
+The DLLs are real files on the volume - `C:\KOSMOS\SYSTEM32\KERNEL32.DLL` and
+the rest - not symbols compiled into the kernel.  They are generated rather than
+compiled, because their only content is the boundary: an eight byte thunk per
+export that enters the kernel.  `KERNEL32.DLL` is two and a half kilobytes.
 
 A program calls `kernel32!WriteConsoleW` the way it always has: through a
 function pointer in its import address table.  What it finds there is a small
@@ -177,12 +220,19 @@ Working today:
 * An environment: `%NAME%` expansion, batch arguments and `SET`
 * File timestamps from the CMOS clock, shown by `DIR` and readable through
   `GetSystemTime`
+* A system volume laid out the way a Windows installation is, with `\KOSMOS` as
+  the system root and real DLLs in `\KOSMOS\SYSTEM32`
+* A PS/2 mouse, a software cursor, and a graphical shell with a desktop,
+  a taskbar with a live clock, and a start menu
+* Window classes, a message loop, device contexts and clipped drawing
 
 Not yet:
 
 * Threads and scheduling; programs run to completion one at a time
 * The native API beyond the handful of functions `kernel32` needs
 * Pipes, `NUL`, and input redirection
+* Overlapping windows: there is one window per shell and no z-order dragging
+* Keyboard layouts other than a US scancode set 1 map
 
 See `docs/` for the architecture notes.
 
