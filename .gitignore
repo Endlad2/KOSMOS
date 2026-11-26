@@ -6,6 +6,10 @@
 # someone bypasses it.
 /target/
 
+# Python bytecode from the tools in tools/.
+__pycache__/
+*.pyc
+
 # Editor and OS noise.
 *.swp
 *~
