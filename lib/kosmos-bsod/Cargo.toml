@@ -1,0 +1,10 @@
+[package]
+name = "kosmos-bsod"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The crash screen: what a user sees when the kernel stops"
+
+[dependencies]
+kosmos-bmp = { path = "../kosmos-bmp" }
+kosmos-screen = { path = "../kosmos-screen" }

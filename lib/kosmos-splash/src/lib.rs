@@ -24,25 +24,10 @@
 extern crate alloc;
 
 use kosmos_bmp::Bitmap;
-
-/// Draw the boot screen at `step` of the animation.
-///
-/// `first` clears the screen and draws the mark; later calls only redraw the
-/// dots, which is what keeps each step cheap enough to run during
-/// initialisation without visibly stalling.
-pub fn draw_with(screen: &dyn Screen, logo: &[u8], step: usize, first: bool) {
-    if first {
-        let (width, height) = (screen.width() as i32, screen.height() as i32);
-        screen.fill(0, 0, width, height, BACKGROUND);
-        if let Ok(bitmap) = Bitmap::parse(logo) {
-            draw_logo(screen, &bitmap);
-        }
-    }
-    draw_dots(screen, step);
-}
+pub use kosmos_screen::Screen;
 
 /// How many dots the animation has.
-const DOTS: usize = 5;
+pub const DOTS: usize = 5;
 
 /// Diameter of one dot, in pixels.
 const DOT_SIZE: u32 = 7;
@@ -59,29 +44,25 @@ const DOT_LIT: u32 = 0x0090_4B_A0;
 /// The background the screen is painted on.
 const BACKGROUND: u32 = 0x000A_080E;
 
-/// Where the boot screen draws.
-///
-/// An interface rather than a concrete framebuffer: the screen has to be
-/// testable and has to work on any video mode, and neither of those needs to know
-/// how a linear framebuffer is addressed.
-pub trait Screen {
-    /// Width in pixels.
-    fn width(&self) -> u32;
-    /// Height in pixels.
-    fn height(&self) -> u32;
-    /// Fill a rectangle.
-    fn fill(&self, x: i32, y: i32, width: i32, height: i32, rgb: u32);
-    /// Draw one pixel.
-    fn pixel(&self, x: i32, y: i32, rgb: u32);
-    /// Wait for roughly this many milliseconds.
-    fn delay_ms(&self, millis: u32);
-}
-
 /// Draw the boot screen at `step` of the animation.
 ///
 /// `first` clears the screen and draws the mark; later calls only redraw the
 /// dots, which is what keeps each step cheap enough to run during
 /// initialisation without visibly stalling.
+///
+/// `logo` is the bitmap to draw, passed in rather than baked in: the crate knows
+/// how to draw a mark, not which mark the system uses.
+pub fn draw_with(screen: &dyn Screen, logo: &[u8], step: usize, first: bool) {
+    if first {
+        let (width, height) = (screen.width() as i32, screen.height() as i32);
+        screen.fill(0, 0, width, height, BACKGROUND);
+        if let Ok(bitmap) = Bitmap::parse(logo) {
+            draw_logo(screen, &bitmap);
+        }
+    }
+    draw_dots(screen, step);
+}
+
 /// Draw the mark, centred.
 fn draw_logo(screen: &dyn Screen, logo: &Bitmap) {
     let x = ((screen.width() as i32 - logo.width as i32) / 2).max(0);
@@ -104,40 +85,35 @@ fn draw_logo(screen: &dyn Screen, logo: &Bitmap) {
 /// Draw the row of dots with one lit.
 fn draw_dots(screen: &dyn Screen, step: usize) {
     let total = DOTS as u32 * DOT_SPACING - (DOT_SPACING - DOT_SIZE);
-    let left = (screen.width() - total) / 2;
+    let left = (screen.width().saturating_sub(total)) / 2;
     let top = screen.height() / 2 + 150;
 
     let lit = step % DOTS;
     for index in 0..DOTS {
         let x = left + index as u32 * DOT_SPACING;
         let colour = if index == lit { DOT_LIT } else { DOT_DIM };
-        // A round dot rather than a square one: the corners of a square are what
-        // make an animation look cheap.
-        for row in 0..DOT_SIZE {
-            for column in 0..DOT_SIZE {
-                let (dx, dy) = (column as i32 * 2 - DOT_SIZE as i32 + 1, row as i32 * 2 - DOT_SIZE as i32 + 1);
-                if dx * dx + dy * dy > (DOT_SIZE as i32) * (DOT_SIZE as i32) {
-                    continue;
-                }
-                screen.pixel((x + column) as i32, (top + row) as i32, colour);
-            }
-        }
+        kosmos_screen::disc(
+            screen,
+            (x + DOT_SIZE / 2) as i32,
+            (top + DOT_SIZE / 2) as i32,
+            (DOT_SIZE / 2) as i32,
+            colour,
+        );
     }
 }
 
 /// Turn the animation for `steps` frames.
 ///
 /// Used while the kernel has nothing else to do and the machine should look
-/// busy.  A caller that is doing real work calls [`draw`] once per unit of work
-/// instead, so the dots turn at the speed of the work rather than at the speed
-/// of a fixed timer.
+/// busy.  A caller that is doing real work calls [`draw_with`] once per unit of
+/// work instead, so the dots turn at the speed of the work rather than at the
+/// speed of a fixed timer.
 pub fn animate(screen: &dyn Screen, logo: &[u8], steps: usize, millis_per_step: u32) {
     for step in 1..=steps {
         draw_with(screen, logo, step, false);
         screen.delay_ms(millis_per_step);
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -155,6 +131,9 @@ mod tests {
         fills: RefCell<Vec<(i32, i32, i32, i32, u32)>>,
         delays: RefCell<Vec<u32>>,
     }
+
+    const WIDTH: i32 = 1280;
+    const HEIGHT: i32 = 800;
 
     impl Recorder {
         fn new() -> Recorder {
@@ -176,9 +155,6 @@ mod tests {
                 .min()
         }
     }
-
-    const WIDTH: i32 = 1280;
-    const HEIGHT: i32 = 800;
 
     impl Screen for Recorder {
         fn width(&self) -> u32 {

@@ -7,3 +7,4 @@ description = "The boot screen: the mark and the turning dots"
 
 [dependencies]
 kosmos-bmp = { path = "../kosmos-bmp" }
+kosmos-screen = { path = "../kosmos-screen" }

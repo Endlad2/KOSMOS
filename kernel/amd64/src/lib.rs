@@ -75,6 +75,11 @@ pub fn install_syscall_handler(handler: fn(&mut cpu::idt::InterruptFrame)) {
     cpu::syscall::install(handler);
 }
 
+/// Install what runs when the CPU faults.
+pub fn install_crash_handler(handler: fn(&str, &str) -> !) {
+    cpu::install_crash_handler(handler);
+}
+
 /// Enable interrupts and return the frequency of the system timer.
 pub fn start_interrupts() {
     // SAFETY: the IDT is loaded and every unmasked line has a handler.

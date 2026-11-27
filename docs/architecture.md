@@ -31,6 +31,10 @@ lib/            reusable crates: no binaries, no hardware assumptions
   kosmos-font   console bitmap font
   kosmos-rtc    CMOS real time clock
   kosmos-pe     PE32+ reader and image mapper
+  kosmos-bmp    uncompressed bitmap reader
+  kosmos-screen the drawing surface the full screen views share
+  kosmos-splash the boot screen
+  kosmos-bsod   the crash screen
 
 boot/bootloader/   the loader: dispatch + firmware independent logic
   amd64/

@@ -17,6 +17,7 @@
 extern crate alloc;
 
 pub mod console;
+pub mod crash;
 pub mod dlls;
 pub mod fs;
 pub mod memory;
@@ -125,6 +126,18 @@ pub fn kmain(boot_info: &'static BootInfo) -> ! {
     list_root();
 
     arch::install_syscall_handler(syscall_entry);
+    arch::install_crash_handler(crash::stop);
+
+    // `crash` on the command line stops the machine on purpose, with the same
+    // screen and the same dump a real fault produces.  Without it the crash
+    // screen could only be tested by breaking something, which is not a test
+    // that can be repeated.
+    // Read through `boot_command_line`, not `boot_info.cmdline`: the latter is
+    // only what the boot loader was built with, and `BOOT.CFG` on the volume is
+    // where the rest of it comes from.
+    if boot_command_line().split_whitespace().any(|word| word == "crash") {
+        crash::stop("MANUALLY_INITIATED_CRASH", "crash on the kernel command line");
+    }
 
     arch::start_interrupts();
     kinfo!("interrupts enabled");

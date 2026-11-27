@@ -77,10 +77,86 @@ pub fn install(console: &'static dyn Console) {
 
 /// Write raw bytes to the current console, if any.
 pub fn write_bytes(bytes: &[u8]) {
+    remember(bytes);
     // SAFETY: see the comment on `Sink`.
     if let Some(console) = unsafe { *SINK.0.get() } {
         console.write_bytes(bytes);
     }
+}
+
+/// How much recent output is kept for a crash dump.
+///
+/// Eight kilobytes is a few hundred lines, which is the last several seconds of
+/// a boot - more than enough to see what a machine was doing when it stopped,
+/// and small enough that reserving it costs nothing.
+pub const HISTORY_SIZE: usize = 8192;
+
+/// The tail of everything written, so a crash can hand it to whoever is
+/// collecting.
+///
+/// A ring: once it is full the oldest byte is overwritten.  That is what makes
+/// it the *recent* history, which is the part that matters - a machine that
+/// crashed wants the lines just before, not the first line of the boot.
+struct History(core::cell::UnsafeCell<HistoryState>);
+
+struct HistoryState {
+    bytes: [u8; HISTORY_SIZE],
+    /// Where the next byte goes.
+    head: usize,
+    /// How many bytes have been written in total, saturating.
+    total: usize,
+}
+
+// SAFETY: the buffer is written by whoever logs.  Logging happens from one CPU
+// and, on this kernel, from interrupt handlers that cannot run during another
+// log write because writes do not enable interrupts.  A torn byte during a crash
+// is acceptable; corrupting unrelated memory is not, and cannot happen here.
+unsafe impl Sync for History {}
+
+static HISTORY: History = History(core::cell::UnsafeCell::new(HistoryState {
+    bytes: [0; HISTORY_SIZE],
+    head: 0,
+    total: 0,
+}));
+
+/// Record bytes in the history ring.
+fn remember(bytes: &[u8]) {
+    // SAFETY: see the comment on `History`.
+    let state = unsafe { &mut *HISTORY.0.get() };
+    for byte in bytes {
+        state.bytes[state.head] = *byte;
+        state.head = (state.head + 1) % HISTORY_SIZE;
+        state.total = state.total.saturating_add(1);
+    }
+}
+
+/// Call `sink` with the recent output, oldest first.
+///
+/// Passed as a slice of at most two pieces because a ring wraps: the caller sees
+/// the bytes in the order they were written without this having to copy them
+/// into a contiguous buffer, which matters when the caller is a crash handler
+/// with no memory to spare.
+pub fn history(sink: &mut dyn FnMut(&[u8])) {
+    // SAFETY: see the comment on `History`.
+    let state = unsafe { &*HISTORY.0.get() };
+    let written = state.total.min(HISTORY_SIZE);
+    if written == 0 {
+        return;
+    }
+    if state.total < HISTORY_SIZE {
+        // Not wrapped yet: everything is in front of the head.
+        sink(&state.bytes[..written]);
+        return;
+    }
+    // Wrapped: the oldest byte is at the head, and the newest is just before it.
+    sink(&state.bytes[state.head..]);
+    sink(&state.bytes[..state.head]);
+}
+
+/// How many bytes of history there are.
+pub fn history_len() -> usize {
+    // SAFETY: see the comment on `History`.
+    unsafe { (*HISTORY.0.get()).total.min(HISTORY_SIZE) }
 }
 
 /// Shorthand for [`write_args`] used by code that cannot use the macros.

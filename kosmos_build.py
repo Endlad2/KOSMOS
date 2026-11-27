@@ -633,7 +633,7 @@ def build_explorer() -> Path:
     return out
 
 
-def build_data_disk(shell: str = "", name: str = "kosmos-data.img") -> Path:
+def build_data_disk(shell: str = "", name: str = "kosmos-data.img", extra: str = "") -> Path:
     """Build the system volume: the ReactOS-shaped tree, with KOSMOS on it.
 
     The layout is the one a Windows installation has, so that a program which
@@ -693,12 +693,14 @@ def build_data_disk(shell: str = "", name: str = "kosmos-data.img") -> Path:
 
     # `BOOT.CFG` chooses the shell for this volume.  The tests use it to boot the
     # text shell, which is the one that can be driven by typing.
-    if shell:
+    if shell or extra:
         config = BUILD / "BOOT.CFG"
-        config.write_text(
-            "# Read by the kernel at boot; see boot_command_line().\n"
-            f"shell={shell}\n"
-        )
+        lines = ["# Read by the kernel at boot; see boot_command_line()."]
+        if shell:
+            lines.append(f"shell={shell}")
+        if extra:
+            lines.append(extra)
+        config.write_text("\n".join(lines) + "\n")
         mcopy(image, config, "BOOT.CFG")
         config.unlink()
 
@@ -963,6 +965,15 @@ def text_volume() -> Path:
     return build_data_disk(shell="CMD.EXE", name="kosmos-data-text.img")
 
 
+def crash_volume() -> Path:
+    """The system volume, configured to crash on purpose.
+
+    Used to verify the crash screen and its dump.  A crash that has to be caused
+    by breaking something cannot be tested repeatedly; this one is a command.
+    """
+    return build_data_disk(extra="crash", name="kosmos-data-crash.img")
+
+
 def cmd_test(args: argparse.Namespace) -> int:
     """Boot an image, drive a session, and check what the guest printed.
 
@@ -1039,8 +1050,8 @@ def cmd_test(args: argparse.Namespace) -> int:
                 text=True,
             )
 
-        desktop_failures = desktop_test(target, image)
-        failures += desktop_failures
+        failures += desktop_test(target, image)
+        failures += crash_test(target, image)
 
     print()
     if failures:
@@ -1066,6 +1077,95 @@ DESKTOP_POINTS = [
     ("the start menu opened", 90, 610, 0x00, 0x00, 0x80),
     ("the start menu lists its entries", 90, 700, 0xC0, 0xC0, 0xC0),
 ]
+
+
+# What the crash screen must look like, as colours at known points.
+#
+# The same trick as the desktop test: a picture cannot be compared, but "the
+# background is the crash green at 640,300" can.  The QR code is checked by its
+# quiet zone, which is white and sits at a known place.
+CRASH_POINTS = [
+    ("the screen is the crash green", 900, 120, 0x2A, 0x79, 0x2F),
+    ("the QR code has its quiet zone", 100, 470, 0xFF, 0xFF, 0xFF),
+]
+
+
+def crash_test(target: str, image: Path) -> int:
+    """Boot a machine that crashes on purpose and check the screen and the dump.
+
+    The crash is asked for on the command line rather than caused by breaking
+    something, because a test that cannot be repeated is not a test.  What it
+    exercises is everything a real fault does: the screen, the stop code, the QR
+    code, and the log dump down the serial port.
+    """
+    step(f"Crash test ({target.upper()})")
+    data = crash_volume()
+    serial = BUILD / f"crash-{target}.log"
+    shot = BUILD / f"crash-{target}.ppm"
+    png = BUILD / f"crash-{target}.png"
+    if shot.exists():
+        shot.unlink()
+
+    command = [
+        sys.executable,
+        str(ROOT / "tools/qemu_session.py"),
+        "--image", str(image),
+        "--serial", str(serial),
+        "--shot", str(shot),
+        "--quiet",
+    ]
+    if data.is_file():
+        command += ["--data", str(data)]
+    if target == "uefi":
+        command += ["--uefi"]
+
+    failures = 0
+    result = subprocess.run(command, env=CTX.cargo_env(), capture_output=True, text=True)
+    if result.returncode != 0:
+        print(result.stdout)
+        print(result.stderr, file=sys.stderr)
+        print(f"  {target}: the crash session did not complete", file=sys.stderr)
+        return 1
+
+    output = serial.read_text(errors="replace") if serial.is_file() else ""
+
+    # The dump is the part that makes a crash debuggable: the whole log, framed
+    # so a script can find it, on the port that survives a dead screen.
+    for label, needle in [
+        ("the crash dump is written", "KOSMOS CRASH DUMP BEGIN"),
+        ("the dump is framed at the end", "KOSMOS CRASH DUMP END"),
+        ("the stop code is in the dump", "MANUALLY_INITIATED_CRASH"),
+        ("the dump carries the log", "KOSMOS kernel"),
+    ]:
+        ok = needle in output
+        check(f"  {target}: {label}", ok, "" if ok else f"missing {needle!r}")
+        failures += 0 if ok else 1
+
+    if shot.is_file():
+        subprocess.run(
+            [sys.executable, str(ROOT / "tools/ppm2png.py"), str(shot), str(png)],
+            capture_output=True,
+            text=True,
+        )
+        try:
+            picture = read_ppm(shot)
+        except (BuildError, IndexError) as exc:
+            check(f"  {target}: the crash screen was captured", False, str(exc))
+            return failures + 1
+        for label, x, y, red, green, blue in CRASH_POINTS:
+            actual = pixel_at(picture, x, y)
+            ok = actual == (red, green, blue)
+            check(
+                f"  {target}: {label}",
+                ok,
+                "" if ok else f"expected {(red, green, blue)} at {x},{y}, found {actual}",
+            )
+            failures += 0 if ok else 1
+    else:
+        check(f"  {target}: the crash screen was captured", False, "no screenshot")
+        failures += 1
+
+    return failures
 
 
 def desktop_test(target: str, image: Path) -> int:

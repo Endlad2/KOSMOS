@@ -1,0 +1,9 @@
+[package]
+name = "kosmos-screen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The drawing surface the full screen views share"
+
+[dependencies]
+kosmos-font = { path = "../kosmos-font" }

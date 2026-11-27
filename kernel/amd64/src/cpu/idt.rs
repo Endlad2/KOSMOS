@@ -581,11 +581,18 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
         }
         0..=31 => {
             let (short, long) = exception_name(frame.vector).unwrap_or(("exception", ""));
+            // The log line goes out first: it is what the crash dump will show,
+            // and it has the register state a debugger needs.
             kosmos_log::write_args(format_args!(
                 "\n*** CPU exception {} ({}) vector={} error={:#x}\n    rip={:#x} cs={:#x} rflags={:#x} rsp={:#x}\n",
                 short, long, frame.vector, frame.error_code, frame.rip, frame.cs, frame.rflags, frame.rsp
             ));
-            crate::cpu::halt_forever();
+
+            // A CPU exception is a crash, so it gets the crash screen rather
+            // than a silent halt: the stop code names the fault, which is the
+            // one thing a user can report.
+            let stop_code = crate::cpu::exception_stop_code(frame.vector);
+            crate::cpu::crash(stop_code, long);
         }
         _ => {
             kosmos_log::write_args(format_args!("*** spurious vector {}\n", frame.vector));

@@ -82,6 +82,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmos-bsod"
+version = "0.1.0"
+dependencies = [
+ "kosmos-bmp",
+ "kosmos-screen",
+]
+
+[[package]]
 name = "kosmos-fat"
 version = "0.1.0"
 dependencies = [
@@ -101,12 +109,14 @@ dependencies = [
  "kosmos-block",
  "kosmos-bmp",
  "kosmos-bootinfo",
+ "kosmos-bsod",
  "kosmos-fat",
  "kosmos-kernel-amd64",
  "kosmos-log",
  "kosmos-pe",
  "kosmos-port-io",
  "kosmos-rtc",
+ "kosmos-screen",
  "kosmos-serial",
  "kosmos-splash",
  "kosmos-win32",
@@ -142,6 +152,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kosmos-screen"
+version = "0.1.0"
+dependencies = [
+ "kosmos-font",
+]
+
+[[package]]
 name = "kosmos-serial"
 version = "0.1.0"
 dependencies = [
@@ -154,6 +171,7 @@ name = "kosmos-splash"
 version = "0.1.0"
 dependencies = [
  "kosmos-bmp",
+ "kosmos-screen",
 ]
 
 [[package]]

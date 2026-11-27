@@ -88,6 +88,39 @@ The drawing lives in `lib/kosmos-splash`, which knows nothing about a
 framebuffer and is tested without one: six unit tests cover the centring, the
 blanking, the dot that moves, and a logo file that fails to parse.
 
+## The crash screen
+
+![the crash screen](docs/images/crash-screen.png)
+
+When the kernel cannot continue it shows the same things a modern Windows crash
+screen shows, because those are the things that actually help: a face, a sentence
+saying the machine is restarting, how far diagnostics have got, a QR code, and the
+stop code - the one piece of information a developer needs and a user will read
+out over the phone.
+
+The QR code leads to this project's own repository, and the address is printed
+next to it for anyone who cannot scan.
+
+Behind the screen, the whole log goes down the serial port between two markers:
+
+```
+===== KOSMOS CRASH DUMP BEGIN =====
+stop code: MANUALLY_INITIATED_CRASH
+--- log ---
+...
+===== KOSMOS CRASH DUMP END =====
+```
+
+In QEMU that is a file, so a crash is something you can read afterwards rather
+than something you had to be watching.
+
+`crash` on the kernel command line stops the machine on purpose, with the same
+screen and the same dump a real fault produces - a crash that can only be caused
+by breaking something is a crash that cannot be tested.
+
+The screen itself lives in `lib/kosmos-bsod` and knows nothing about a
+framebuffer; `tools/make_qr.py` regenerates the code from a URL.
+
 ## The desktop
 
 `explorer.exe` is a PE32+ program like any other: it imports from `user32` and

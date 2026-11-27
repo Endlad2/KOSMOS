@@ -83,6 +83,19 @@ pub fn attach_framebuffer(console: &'static dyn Console) {
     }
 }
 
+/// Write bytes to the serial port only.
+///
+/// Used by the crash handler to hand the whole log to whoever is collecting it -
+/// in QEMU, that is the file the emulator was told to write.  Deliberately not
+/// the chain: the crash screen owns the display at that point, and a dump drawn
+/// over it would destroy the one thing the user can still read.
+pub fn write_serial(bytes: &[u8]) {
+    // SAFETY: see the Sync impl.
+    if let Some(console) = unsafe { *CHAIN.serial.get() } {
+        console.write_bytes(bytes);
+    }
+}
+
 /// Clear the screen, if there is one.
 pub fn clear_screen() {
     // The chain only exposes the trait object, which has no `clear`.

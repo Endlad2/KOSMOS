@@ -113,11 +113,44 @@ pub unsafe extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    kprintln!();
-    kprintln!("*** KERNEL PANIC ***");
-    kprintln!("{info}");
-    loop {
-        // SAFETY: halting a CPU in ring 0 is always fine.
-        unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) }
+    // A panic is a crash like any other, and gets the same screen: a user who
+    // sees it needs the stop code, and a developer needs the log.
+    //
+    // The message goes through a small fixed buffer rather than being formatted
+    // into an allocation, because the heap is exactly the sort of thing a panic
+    // is about.
+    let mut detail = DetailBuffer::new();
+    use core::fmt::Write;
+    let _ = write!(detail, "{}", info.message());
+
+    kosmos_kernel::crash::stop("KERNEL_PANIC", detail.as_str())
+}
+
+/// A fixed size buffer for a panic message.
+///
+/// The message is truncated if it does not fit, which is the right trade: half a
+/// panic message is worth more than a second panic caused by allocating.
+struct DetailBuffer {
+    bytes: [u8; 256],
+    length: usize,
+}
+
+impl DetailBuffer {
+    fn new() -> DetailBuffer {
+        DetailBuffer { bytes: [0; 256], length: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.length]).unwrap_or("")
+    }
+}
+
+impl core::fmt::Write for DetailBuffer {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let room = self.bytes.len() - self.length;
+        let take = text.len().min(room);
+        self.bytes[self.length..self.length + take].copy_from_slice(&text.as_bytes()[..take]);
+        self.length += take;
+        Ok(())
     }
 }
