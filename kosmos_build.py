@@ -387,6 +387,7 @@ def build_bios() -> Path:
     build_dlls()
     build_cmd()
     build_hello()
+    build_obtest()
     build_explorer()
     build_data_disk()
     stage1 = build_stage1(len(stage2), kernel_lba, kernel_sectors, len(kernel_bytes))
@@ -606,6 +607,27 @@ def build_dlls() -> Path:
     return output
 
 
+def build_obtest() -> Path:
+    """Build `obtest.exe`, which exercises the object manager from a program."""
+    step("obtest.exe (PE32+)")
+    directory = SRC / "userspace/obtest"
+    env = CTX.cargo_env()
+    env["CARGO_TARGET_DIR"] = str(BUILD / "cargo-obtest")
+    profile = ["--release"] if CTX.release else []
+    run(
+        [shutil.which("cargo") or str(Path(env.get("CARGO_HOME", "")) / "bin" / "cargo"), "build", *profile],
+        env=env,
+        cwd=directory,
+    )
+    built = BUILD / "cargo-obtest/x86_64-pc-windows-gnu" / ("release" if CTX.release else "debug") / "obtest.exe"
+    out = BUILD / "userspace/OBTEST.EXE"
+    ensure_dir(out.parent)
+    if not CTX.dry_run:
+        shutil.copyfile(built, out)
+        log(f"OBTEST.EXE: {out.stat().st_size} bytes")
+    return out
+
+
 def build_explorer() -> Path:
     """Build `explorer.exe`, the shell.
 
@@ -674,7 +696,7 @@ def build_data_disk(
             mcopy(image, dll, f"{SYSTEM_ROOT}/SYSTEM32/{dll.name}")
             copied += 1
 
-    for program in ("CMD.EXE", "HELLO.EXE", "EXPLORER.EXE"):
+    for program in ("CMD.EXE", "HELLO.EXE", "OBTEST.EXE", "EXPLORER.EXE"):
         staged = BUILD / "userspace" / program
         if staged.is_file():
             mcopy(image, staged, f"{SYSTEM_ROOT}/SYSTEM32/{program}")
@@ -915,6 +937,11 @@ def cmd_run(args: argparse.Namespace) -> int:
 # expected strings are what a correct run prints; a mismatch is a failure, not a
 # warning.
 BOOT_SCRIPT = (
+    # A warm-up command first: the shell is still starting when the harness begins
+    # typing, and the first keystrokes are lost.  A throwaway `dir` costs nothing
+    # and makes the rest of the script land.
+    "dir|"
+    "obtest|"
     "dir|"
     "echo boot check > BOOTCHK.TXT|"
     "type BOOTCHK.TXT|"
@@ -942,6 +969,9 @@ BOOT_EXPECTATIONS = [
     ("a program was started", "HELLO.EXE: a second Windows program"),
     ("arguments reached it", "spawn check"),
     ("the environment expanded", "yes"),
+    # The object manager, exercised from a program through the native API.  The
+    # program prints a line per check and exits with the number that failed.
+    ("the object manager works from a program", "obtest: every check passed"),
     ("the process exited cleanly", "CMD.EXE finished with code 0"),
 ]
 

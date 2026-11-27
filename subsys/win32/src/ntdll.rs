@@ -56,8 +56,18 @@ pub extern "win64" fn NtClose(handle: HANDLE) -> i32 {
     if handle.is_null() {
         return status_of("STATUS_INVALID_HANDLE");
     }
-    with_host(|host| host.close_file(handle as u64));
-    STATUS_SUCCESS
+    let value = handle as usize as u32;
+    // A file handle and an object handle share the value space: the object
+    // manager is asked first, and a handle it does not know is offered to the
+    // file layer.
+    if with_host(|host| host.close_object(value)).is_some() {
+        return STATUS_SUCCESS;
+    }
+    if with_host(|host| host.close_file(handle as u64)) {
+        return STATUS_SUCCESS;
+    }
+    // Neither layer knows it: already closed, or never issued.
+    status_of("STATUS_INVALID_HANDLE")
 }
 
 /// `NtDelayExecution`.
@@ -81,6 +91,127 @@ pub extern "win64" fn NtDelayExecution(_alertable: BOOLEAN, interval: *const i64
     let millis = ((-hundred_nanoseconds) / 10_000) as u64;
     with_host(|host| host.sleep_millis(millis));
     STATUS_SUCCESS
+}
+
+/// `NtCreateEvent`.
+///
+/// The event is unnamed: a program that wants to share one by name needs the
+/// object directory, which does not exist yet.  An unnamed event is what
+/// `CreateEventW` with a null name makes, and that is the common case.
+#[no_mangle]
+pub extern "win64" fn NtCreateEvent(
+    handle: *mut HANDLE,
+    access: u32,
+    _attributes: LPVOID,
+    event_type: i32,
+    initial_state: BOOLEAN,
+) -> i32 {
+    let _ = access;
+    if handle.is_null() {
+        return status_of("STATUS_INVALID_PARAMETER");
+    }
+    // Event type 0 is auto-reset, 1 is manual-reset.
+    let manual_reset = event_type == 1;
+    let Some(value) = with_host(|host| host.create_event(manual_reset, initial_state != 0)) else {
+        return status_of("STATUS_INSUFFICIENT_RESOURCES");
+    };
+    // SAFETY: the caller supplied an out parameter.
+    unsafe { *handle = value as usize as HANDLE };
+    STATUS_SUCCESS
+}
+
+/// `NtSetEvent`.
+///
+/// Returns the previous state in the out parameter, which is what tells a caller
+/// whether the object was already signalled.
+#[no_mangle]
+pub extern "win64" fn NtSetEvent(handle: HANDLE, previous: *mut i32) -> i32 {
+    let value = handle as usize as u32;
+    match with_host(|host| host.set_event(value)) {
+        Some(_woken) => {
+            if !previous.is_null() {
+                // SAFETY: the caller supplied an out parameter.
+                unsafe { *previous = 1 };
+            }
+            STATUS_SUCCESS
+        }
+        None => status_of("STATUS_INVALID_HANDLE"),
+    }
+}
+
+/// `NtResetEvent`.
+#[no_mangle]
+pub extern "win64" fn NtResetEvent(handle: HANDLE, previous: *mut i32) -> i32 {
+    let value = handle as usize as u32;
+    match with_host(|host| host.reset_event(value)) {
+        Some(was_signalled) => {
+            if !previous.is_null() {
+                // SAFETY: the caller supplied an out parameter.
+                unsafe { *previous = i32::from(was_signalled) };
+            }
+            STATUS_SUCCESS
+        }
+        None => status_of("STATUS_INVALID_HANDLE"),
+    }
+}
+
+/// `NtWaitForSingleObject`.
+///
+/// `timeout` is in 100 nanosecond units and has three meanings: null waits for
+/// ever, zero polls, and anything else is a relative time.  A *positive* value is
+/// an absolute time, which needs a wall clock the kernel does not have yet; that
+/// is refused rather than treated as a delay, because a wrong answer there only
+/// shows up under load.
+#[no_mangle]
+pub extern "win64" fn NtWaitForSingleObject(
+    handle: HANDLE,
+    _alertable: BOOLEAN,
+    timeout: *const i64,
+) -> i32 {
+    let value = handle as usize as u32;
+    let millis = if timeout.is_null() {
+        // A null timeout means no limit at all, which is a different thing from
+        // a timeout of zero.
+        u64::MAX
+    } else {
+        // SAFETY: the caller supplied a 64 bit timeout.
+        let hundred_nanos = unsafe { *timeout };
+        if hundred_nanos > 0 {
+            return status_of("STATUS_NOT_IMPLEMENTED");
+        }
+        ((-hundred_nanos) / 10_000) as u64
+    };
+
+    match with_host(|host| host.wait_for_object(value, millis)) {
+        Some(true) => STATUS_SUCCESS,
+        Some(false) => status_of("STATUS_TIMEOUT"),
+        None => status_of("STATUS_INVALID_HANDLE"),
+    }
+}
+
+/// `NtDuplicateObject`.
+#[no_mangle]
+pub extern "win64" fn NtDuplicateObject(
+    _source_process: HANDLE,
+    source: HANDLE,
+    _target_process: HANDLE,
+    target: *mut HANDLE,
+    access: u32,
+    _attributes: u32,
+    _options: u32,
+) -> i32 {
+    if target.is_null() {
+        return status_of("STATUS_INVALID_PARAMETER");
+    }
+    let value = source as usize as u32;
+    match with_host(|host| host.duplicate_handle(value, access)) {
+        Some(copy) => {
+            // SAFETY: the caller supplied an out parameter.
+            unsafe { *target = copy as usize as HANDLE };
+            STATUS_SUCCESS
+        }
+        None => status_of("STATUS_INVALID_HANDLE"),
+    }
 }
 
 // ---------------------------------------------------------------------------

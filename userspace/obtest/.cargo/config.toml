@@ -1,0 +1,26 @@
+# The command interpreter is a Windows PE32+ image.
+#
+# `x86_64-pc-windows-gnu` gives us the PE format and the Windows x64 calling
+# convention; the mingw linker from `.tools/sysroot` turns the object files into
+# a PE that KOSMOS's own loader can map.
+
+[target.x86_64-pc-windows-gnu]
+linker = "/home/endlad/Рабочий стол/PROJECT/KOSMOS/.tools/sysroot/usr/bin/x86_64-w64-mingw32-ld"
+rustflags = [
+    "-C", "panic=abort",
+    "-C", "link-arg=--entry=mainCRTStartup",
+    # Link at the address KOSMOS maps user images at, so the image needs no
+    # base relocations at all.  A program built for another base still loads:
+    # the loader applies relocations when the addresses differ.
+    "-C", "link-arg=--image-base=0x8000000000",
+    # Keep the base relocation section even when the linker thinks it is not
+    # needed.  A program is mapped wherever the loader has room, which is usually
+    # not its preferred base, so the section is needed - and without it the image
+    # can only be loaded at exactly one address.
+    "-C", "link-arg=--dynamicbase",
+    "-L", "/home/endlad/Рабочий стол/PROJECT/KOSMOS/.tools/sysroot/usr/x86_64-w64-mingw32/lib",
+    "-L", "/home/endlad/Рабочий стол/PROJECT/KOSMOS/.tools/sysroot/usr/lib/gcc/x86_64-w64-mingw32/13-posix",
+]
+
+[build]
+target = "x86_64-pc-windows-gnu"

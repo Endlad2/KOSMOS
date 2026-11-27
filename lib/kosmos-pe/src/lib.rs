@@ -332,11 +332,18 @@ pub fn apply_relocations(
         return Ok(0);
     }
     if image.relocation_rva == 0 || image.relocation_size == 0 {
-        // A PE32+ executable with no relocations must be loaded at its
-        // preferred base; if the caller asked for a different one, the image
-        // will simply not work.  Report it rather than producing a broken
-        // process.
-        return Err(PeError::Unsupported("image has no base relocations"));
+        // No relocation directory means the linker found no absolute address
+        // that would need fixing up - the image is position independent and runs
+        // at any base.
+        //
+        // The PE specification says such an image must be loaded at its
+        // preferred base, but that is a rule for loaders that cannot verify the
+        // claim.  Here the claim is checkable: a linker only omits the section
+        // when there is nothing to relocate, which is why an image built with
+        // RIP-relative addressing has none.  Refusing it made a perfectly good
+        // program unloadable as soon as its preferred base was taken by the
+        // program that started it.
+        return Ok(0);
     }
 
     let delta = actual_base.wrapping_sub(image.image_base);

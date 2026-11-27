@@ -17,6 +17,7 @@ default-members = [
     "lib/kosmos-bmp",
     "lib/kosmos-bootmenu",
     "lib/kosmos-nt",
+    "lib/kosmos-ob",
     "lib/kosmos-rtl",
     "lib/kosmos-bsod",
     "lib/kosmos-screen",
@@ -47,6 +48,7 @@ members = [
     "lib/kosmos-bmp",
     "lib/kosmos-bootmenu",
     "lib/kosmos-nt",
+    "lib/kosmos-ob",
     "lib/kosmos-rtl",
     "lib/kosmos-bsod",
     "lib/kosmos-screen",
@@ -82,6 +84,7 @@ kosmos-rtc = { path = "lib/kosmos-rtc" }
 kosmos-bmp = { path = "lib/kosmos-bmp" }
 kosmos-bootmenu = { path = "lib/kosmos-bootmenu" }
 kosmos-nt = { path = "lib/kosmos-nt" }
+kosmos-ob = { path = "lib/kosmos-ob" }
 kosmos-rtl = { path = "lib/kosmos-rtl" }
 kosmos-bsod = { path = "lib/kosmos-bsod" }
 kosmos-screen = { path = "lib/kosmos-screen" }

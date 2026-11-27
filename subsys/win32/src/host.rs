@@ -86,7 +86,9 @@ pub trait Host {
     fn read_file(&mut self, handle: u64, buffer: &mut [u8]) -> Option<usize>;
 
     /// Close a file handle.
-    fn close_file(&mut self, handle: u64);
+    /// Close a file handle.  Returns whether it named an open file, so a caller
+    /// can tell a real close from a handle that was never valid.
+    fn close_file(&mut self, handle: u64) -> bool;
 
     /// List a directory, returning its entries.
     fn list_directory(&mut self, path: &str) -> Option<Vec<FileInfo>>;
@@ -200,6 +202,30 @@ pub trait Host {
 
     /// Wait until an interrupt arrives.
     fn idle(&mut self);
+
+    /// Create an event object and return a handle to it.
+    ///
+    /// `manual_reset` false gives an auto-reset event, which clears itself when
+    /// one waiter wakes; `initial` creates it already signalled.
+    fn create_event(&mut self, manual_reset: bool, initial: bool) -> Option<u32>;
+
+    /// Set an object to signalled, returning how many waiters woke.
+    fn set_event(&mut self, handle: u32) -> Option<usize>;
+
+    /// Clear an object to not signalled.
+    fn reset_event(&mut self, handle: u32) -> Option<bool>;
+
+    /// Wait on an object until it signals or the timeout expires.
+    ///
+    /// Returns whether it signalled.  A timeout of zero polls.
+    fn wait_for_object(&mut self, handle: u32, timeout_millis: u64) -> Option<bool>;
+
+    /// Close an object handle, reporting whether the object's last reference
+    /// went away.  `None` when the handle is not an object this system knows.
+    fn close_object(&mut self, handle: u32) -> Option<bool>;
+
+    /// Duplicate a handle, with at most the access the original holds.
+    fn duplicate_handle(&mut self, handle: u32, access: u32) -> Option<u32>;
 
     /// Map `size` bytes of zeroed memory into the calling process and return its
     /// address.

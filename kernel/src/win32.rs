@@ -160,9 +160,16 @@ impl Host for KernelHost {
         Some(count)
     }
 
-    fn close_file(&mut self, handle: u64) {
-        if let Some(slot) = self.files.get_mut(handle as usize) {
-            *slot = None;
+    fn close_file(&mut self, handle: u64) -> bool {
+        match self.files.get_mut(handle as usize) {
+            Some(slot) if slot.is_some() => {
+                *slot = None;
+                true
+            }
+            // A slot that was already empty is not a close: reporting it as one
+            // would let a program close the same handle twice and believe both
+            // worked.
+            _ => false,
         }
     }
 
@@ -348,6 +355,30 @@ impl Host for KernelHost {
         crate::arch::cpu::halt();
     }
 
+    fn create_event(&mut self, manual_reset: bool, initial: bool) -> Option<u32> {
+        crate::objects::create_event(manual_reset, initial, EVENT_ALL_ACCESS)
+    }
+
+    fn set_event(&mut self, handle: u32) -> Option<usize> {
+        crate::objects::set_event(handle, EVENT_MODIFY_STATE)
+    }
+
+    fn reset_event(&mut self, handle: u32) -> Option<bool> {
+        crate::objects::reset_event(handle, EVENT_MODIFY_STATE)
+    }
+
+    fn wait_for_object(&mut self, handle: u32, timeout_millis: u64) -> Option<bool> {
+        crate::objects::wait(handle, SYNCHRONIZE, timeout_millis)
+    }
+
+    fn close_object(&mut self, handle: u32) -> Option<bool> {
+        crate::objects::close(handle)
+    }
+
+    fn duplicate_handle(&mut self, handle: u32, access: u32) -> Option<u32> {
+        crate::objects::duplicate(handle, access)
+    }
+
     fn map_user_memory(&mut self, size: usize) -> Option<u64> {
         // Round to whole pages: the heap asks for chunks, and a partial page
         // would leave the rest of it unusable and unmapped.
@@ -420,6 +451,16 @@ pub fn init(command_line: String) {
         kinfo!("win32: {module}.dll with {} exports", exports.len());
     }
 }
+
+/// The access rights an event can carry.
+///
+/// Spelled out rather than imported so that the kernel side and the subsystem
+/// side cannot drift: these are the values a program passes.
+const EVENT_MODIFY_STATE: u32 = 0x0002_0000;
+/// The right to wait on an object.
+const SYNCHRONIZE: u32 = 0x0010_0000;
+/// Everything an event can be opened with.
+const EVENT_ALL_ACCESS: u32 = 0x1F_0003;
 
 /// Convert a `COLORREF` to the framebuffer's own order.
 ///

@@ -121,6 +121,7 @@ dependencies = [
  "kosmos-fat",
  "kosmos-kernel-amd64",
  "kosmos-log",
+ "kosmos-ob",
  "kosmos-pe",
  "kosmos-port-io",
  "kosmos-rtc",
@@ -146,6 +147,10 @@ version = "0.1.0"
 
 [[package]]
 name = "kosmos-nt"
+version = "0.1.0"
+
+[[package]]
+name = "kosmos-ob"
 version = "0.1.0"
 
 [[package]]

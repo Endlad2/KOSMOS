@@ -21,6 +21,7 @@ pub mod crash;
 pub mod dlls;
 pub mod fs;
 pub mod memory;
+pub mod objects;
 pub mod pe_loader;
 pub mod process;
 pub mod spawn;
