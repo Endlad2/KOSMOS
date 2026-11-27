@@ -1,0 +1,8 @@
+[package]
+name = "kosmos-nt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NT foundations: types, status codes, strings and lists"
+
+[dependencies]

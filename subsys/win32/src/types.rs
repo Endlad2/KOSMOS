@@ -28,6 +28,8 @@ pub type BYTE = u8;
 pub type BOOL = i32;
 /// A size type.
 pub type SIZE_T = usize;
+/// A byte sized boolean, as the native API uses.
+pub type BOOLEAN = u8;
 /// A pointer-sized unsigned integer.
 pub type ULONG_PTR = usize;
 /// A UTF-16 code unit.

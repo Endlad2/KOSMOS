@@ -76,12 +76,44 @@ static KERNEL32: &[Export] = &[
 /// Only the parts a console program reaches through `kernel32` are here; the
 /// full native API comes with the object manager.
 static NTDLL: &[Export] = &[
+    // Process and thread.
     export!("NtTerminateProcess", crate::ntdll::NtTerminateProcess),
-    export!("RtlZeroMemory", crate::ntdll::RtlZeroMemory),
-    export!("RtlCopyMemory", crate::ntdll::RtlCopyMemory),
-    export!("RtlCompareMemory", crate::ntdll::RtlCompareMemory),
+    export!("NtClose", crate::ntdll::NtClose),
+    export!("NtDelayExecution", crate::ntdll::NtDelayExecution),
     export!("RtlGetLastWin32Error", crate::ntdll::RtlGetLastWin32Error),
     export!("DbgPrint", crate::ntdll::DbgPrint),
+    // Memory.
+    export!("RtlZeroMemory", crate::ntdll::RtlZeroMemory),
+    export!("RtlFillMemory", crate::ntdll::RtlFillMemory),
+    export!("RtlCopyMemory", crate::ntdll::RtlCopyMemory),
+    export!("RtlMoveMemory", crate::ntdll::RtlMoveMemory),
+    export!("RtlCompareMemory", crate::ntdll::RtlCompareMemory),
+    export!("RtlEqualMemory", crate::ntdll::RtlEqualMemory),
+    export!("RtlCompareMemoryUlong", crate::ntdll::RtlCompareMemoryUlong),
+    // Strings.
+    export!("RtlInitUnicodeString", crate::ntdll::RtlInitUnicodeString),
+    export!("RtlInitUnicodeStringEx", crate::ntdll::RtlInitUnicodeStringEx),
+    export!("RtlFreeUnicodeString", crate::ntdll::RtlFreeUnicodeString),
+    export!("RtlLengthUnicodeString", crate::ntdll::RtlLengthUnicodeString),
+    export!("RtlCompareUnicodeString", crate::ntdll::RtlCompareUnicodeString),
+    export!("RtlEqualUnicodeString", crate::ntdll::RtlEqualUnicodeString),
+    // Bitmaps.
+    export!("RtlInitializeBitMap", crate::ntdll::RtlInitializeBitMap),
+    export!("RtlSetBit", crate::ntdll::RtlSetBit),
+    export!("RtlClearBit", crate::ntdll::RtlClearBit),
+    export!("RtlTestBit", crate::ntdll::RtlTestBit),
+    export!("RtlSetAllBits", crate::ntdll::RtlSetAllBits),
+    export!("RtlClearAllBits", crate::ntdll::RtlClearAllBits),
+    export!("RtlSetBits", crate::ntdll::RtlSetBits),
+    export!("RtlClearBits", crate::ntdll::RtlClearBits),
+    export!("RtlAreBitsSet", crate::ntdll::RtlAreBitsSet),
+    export!("RtlAreBitsClear", crate::ntdll::RtlAreBitsClear),
+    export!("RtlNumberOfSetBits", crate::ntdll::RtlNumberOfSetBits),
+    export!("RtlNumberOfClearBits", crate::ntdll::RtlNumberOfClearBits),
+    export!("RtlFindClearBits", crate::ntdll::RtlFindClearBits),
+    export!("RtlFindSetBits", crate::ntdll::RtlFindSetBits),
+    // Checksums.
+    export!("RtlComputeCrc32", crate::ntdll::RtlComputeCrc32),
 ];
 
 /// `msvcrt.dll` exports.

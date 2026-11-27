@@ -15,6 +15,8 @@ default-members = [
     "lib/bootinfo",
     "lib/kosmos-log",
     "lib/kosmos-bmp",
+    "lib/kosmos-nt",
+    "lib/kosmos-rtl",
     "lib/kosmos-bsod",
     "lib/kosmos-screen",
     "lib/kosmos-splash",
@@ -42,6 +44,8 @@ members = [
     "lib/kosmos-syscall",
     "subsys/win32",
     "lib/kosmos-bmp",
+    "lib/kosmos-nt",
+    "lib/kosmos-rtl",
     "lib/kosmos-bsod",
     "lib/kosmos-screen",
     "lib/kosmos-splash",
@@ -74,6 +78,8 @@ kosmos-win32 = { path = "subsys/win32" }
 kosmos-serial = { path = "lib/kosmos-serial" }
 kosmos-rtc = { path = "lib/kosmos-rtc" }
 kosmos-bmp = { path = "lib/kosmos-bmp" }
+kosmos-nt = { path = "lib/kosmos-nt" }
+kosmos-rtl = { path = "lib/kosmos-rtl" }
 kosmos-bsod = { path = "lib/kosmos-bsod" }
 kosmos-screen = { path = "lib/kosmos-screen" }
 kosmos-splash = { path = "lib/kosmos-splash" }

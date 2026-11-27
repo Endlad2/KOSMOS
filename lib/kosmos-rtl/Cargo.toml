@@ -1,0 +1,9 @@
+[package]
+name = "kosmos-rtl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The NT run-time library: memory, strings, bitmaps, heaps"
+
+[dependencies]
+kosmos-nt = { path = "../kosmos-nt" }

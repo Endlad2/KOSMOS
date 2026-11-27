@@ -137,6 +137,10 @@ name = "kosmos-log"
 version = "0.1.0"
 
 [[package]]
+name = "kosmos-nt"
+version = "0.1.0"
+
+[[package]]
 name = "kosmos-pe"
 version = "0.1.0"
 
@@ -149,6 +153,13 @@ name = "kosmos-rtc"
 version = "0.1.0"
 dependencies = [
  "kosmos-port-io",
+]
+
+[[package]]
+name = "kosmos-rtl"
+version = "0.1.0"
+dependencies = [
+ "kosmos-nt",
 ]
 
 [[package]]
@@ -183,7 +194,9 @@ name = "kosmos-win32"
 version = "0.1.0"
 dependencies = [
  "kosmos-log",
+ "kosmos-nt",
  "kosmos-rtc",
+ "kosmos-rtl",
 ]
 
 [[package]]
