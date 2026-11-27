@@ -1,0 +1,9 @@
+[package]
+name = "kosmos-bootmenu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The boot menu: BOOT.INI parsing, countdown and drawing"
+
+[dependencies]
+kosmos-screen = { path = "../kosmos-screen" }

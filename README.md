@@ -88,6 +88,23 @@ The drawing lives in `lib/kosmos-splash`, which knows nothing about a
 framebuffer and is tested without one: six unit tests cover the centring, the
 blanking, the dot that moves, and a logo file that fails to parse.
 
+## The boot menu
+
+![the boot menu](docs/images/boot-menu.png)
+
+`kosload` reads `BOOT.INI` and offers the entries it finds, with a countdown and
+a highlight the arrow keys move.  Any key stops the countdown; Enter boots the
+highlighted entry.
+
+A machine that boots straight into its only entry has no way out of a bad one, so
+the menu is on by default.  An entry's switches are appended to the kernel command
+line, which is what makes a second entry useful: the same system, started the
+other way.
+
+A zero `timeout` means "do not stop here".  That is what the test volumes set -
+a menu is right for a user and wrong for a machine under test, and a menu that
+shows for a moment anyway would eat the first keystrokes of whatever runs next.
+
 ## The crash screen
 
 ![the crash screen](docs/images/crash-screen.png)

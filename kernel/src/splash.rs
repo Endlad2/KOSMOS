@@ -55,8 +55,8 @@ fn enabled(command_line: &str) -> bool {
     true
 }
 
-/// The screen the boot splash draws on.
-struct FramebufferScreen;
+/// The screen the boot views draw on.
+pub struct FramebufferScreen;
 
 impl Screen for FramebufferScreen {
     fn width(&self) -> u32 {

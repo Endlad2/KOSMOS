@@ -142,6 +142,13 @@ pub fn kmain(boot_info: &'static BootInfo) -> ! {
     arch::start_interrupts();
     kinfo!("interrupts enabled");
 
+    // The boot menu, unless the command line says to skip it.  A machine with no
+    // menu has no way out of a bad entry, so it is on by default and the way past
+    // it is a timeout rather than a key.
+    if !boot_command_line().split_whitespace().any(|word| word == "nomenu") {
+        boot_menu();
+    }
+
     run_init();
 
     kinfo!("nothing left to run, halting");
@@ -203,6 +210,101 @@ fn syscall_entry(frame: &mut arch::cpu::idt::InterruptFrame) {
 /// The shell a system boots into, when nothing says otherwise.
 const DEFAULT_SHELL: &str = "EXPLORER.EXE";
 
+/// Show the boot menu and wait for a choice.
+///
+/// The menu is a screen with a countdown, driven by the keyboard.  It exists so
+/// that a machine which has just been configured wrongly can still be started
+/// the other way: without it, the only way out of a bad default is another
+/// machine.
+fn boot_menu() {
+    let Some(console) = arch::console() else {
+        return;
+    };
+
+    // No BOOT.INI means nothing to choose between, so there is no menu to show.
+    let Some(text_bytes) = fs::read_file("\\BOOT.INI") else {
+        kinfo!("no BOOT.INI, booting the default");
+        return;
+    };
+    let Ok(text) = core::str::from_utf8(&text_bytes) else {
+        kinfo!("BOOT.INI is not text, booting the default");
+        return;
+    };
+
+    let ini = kosmos_bootmenu::BootIni::parse(text);
+    kinfo!("boot menu: {} entries, timeout {}s", ini.entries.len(), ini.timeout);
+
+    // A zero timeout means "do not stop here".  Showing the menu anyway would be
+    // wrong twice over: it would delay a boot that asked not to be delayed, and
+    // it would eat the first keystrokes of whatever runs next - which is exactly
+    // how a machine under test lost its first command.
+    if ini.timeout == 0 {
+        kinfo!("booting: {}", ini.entries[ini.default_index()].label);
+        return;
+    }
+
+    let mut menu = kosmos_bootmenu::Menu::new(ini);
+    let screen = &splash::FramebufferScreen;
+    menu.draw(screen);
+
+    // One tick a second until the countdown runs out or a key is pressed.
+    let mut last_tick = arch::ticks();
+    loop {
+        if let Some(key) = arch::cpu::irq::read_key() {
+            match menu.key(key.character) {
+                kosmos_bootmenu::Choice::Boot(index) => {
+                    choose_entry(&menu.ini.entries[index]);
+                    return;
+                }
+                kosmos_bootmenu::Choice::Wait => menu.draw(screen),
+            }
+            last_tick = arch::ticks();
+            continue;
+        }
+
+        // A second of timer ticks.
+        if arch::ticks().wrapping_sub(last_tick) >= u64::from(arch::cpu::TIMER_HZ) {
+            last_tick = arch::ticks();
+            match menu.tick() {
+                kosmos_bootmenu::Choice::Boot(index) => {
+                    choose_entry(&menu.ini.entries[index]);
+                    return;
+                }
+                kosmos_bootmenu::Choice::Wait => menu.draw(screen),
+            }
+        }
+
+        arch::cpu::halt();
+    }
+}
+
+/// Record what the boot menu chose.
+///
+/// The switches a `BOOT.INI` entry carries are appended to the command line, so
+/// an entry can select a different shell without a separate configuration file.
+/// That is what makes a second entry useful: the same system, started the other
+/// way.
+fn choose_entry(entry: &kosmos_bootmenu::Entry) {
+    kinfo!("booting: {}", entry.label);
+    let mut chosen = String::from(entry.switches.trim());
+    if !chosen.is_empty() {
+        // SAFETY: single threaded boot, and this is the only writer.
+        unsafe {
+            *core::ptr::addr_of_mut!(MENU_CHOICE) = Some(chosen.clone());
+        }
+    }
+    let _ = chosen;
+}
+
+/// The switches the boot menu chose, if any.
+static mut MENU_CHOICE: Option<String> = None;
+
+/// The switches the boot menu chose.
+fn menu_choice() -> String {
+    // SAFETY: written once during boot and read afterwards.
+    unsafe { (*core::ptr::addr_of!(MENU_CHOICE)).clone().unwrap_or_default() }
+}
+
 /// Load and run the shell.
 ///
 /// `shell=` on the kernel command line chooses another one, which is how the
@@ -218,7 +320,10 @@ fn run_init() {
     // The command line decides which shell, and it is read before anything
     // else so that a broken shell is easy to work around.
     let mut shell = String::from(DEFAULT_SHELL);
-    for word in boot_command_line().split_whitespace() {
+    // What the boot menu chose comes first, so an entry's switches win over the
+    // defaults and are overridden only by BOOT.CFG.
+    let combined = alloc::format!("{} {}", menu_choice(), boot_command_line());
+    for word in combined.split_whitespace() {
         if let Some(name) = word.strip_prefix("shell=") {
             shell = String::from(name);
         }

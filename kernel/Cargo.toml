@@ -19,6 +19,7 @@ kosmos-rtc.workspace = true
 kosmos-bmp.workspace = true
 kosmos-splash.workspace = true
 kosmos-bsod.workspace = true
+kosmos-bootmenu.workspace = true
 kosmos-screen.workspace = true
 kosmos-kernel-amd64 = { path = "amd64" }
 

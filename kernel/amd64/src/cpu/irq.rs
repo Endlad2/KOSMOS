@@ -11,6 +11,10 @@ use kosmos_port_io::inb;
 /// its default mode: one byte per key, with bit 7 set on release.
 const SCANCODE_MAP: [u8; 128] = {
     let mut map = [0u8; 128];
+    // The navigation keys have no character of their own, so they are given
+    // the codes the rest of the system already uses for them: the same values a
+    // Windows program sees in a `WM_KEYDOWN`, which is what lets a menu, a
+    // window manager and a console agree without translating between them.
     map[0x01] = 0x1B; // escape
     map[0x02] = b'1';
     map[0x03] = b'2';
@@ -25,6 +29,19 @@ const SCANCODE_MAP: [u8; 128] = {
     map[0x0C] = b'-';
     map[0x0D] = b'=';
     map[0x0E] = 0x08; // backspace
+    map[0x0F] = b'\t';
+    map[0x1C] = b'\r'; // enter
+    // Arrows, Home, End, Page Up and Page Down.
+    map[0x47] = 0x24; // home
+    map[0x48] = 0x26; // up
+    map[0x49] = 0x21; // page up
+    map[0x4B] = 0x25; // left
+    map[0x4D] = 0x27; // right
+    map[0x4F] = 0x23; // end
+    map[0x50] = 0x28; // down
+    map[0x51] = 0x22; // page down
+    map[0x52] = 0x2D; // insert
+    map[0x53] = 0x2E; // delete
     map[0x0F] = b'\t';
     map[0x10] = b'q';
     map[0x11] = b'w';

@@ -633,7 +633,9 @@ def build_explorer() -> Path:
     return out
 
 
-def build_data_disk(shell: str = "", name: str = "kosmos-data.img", extra: str = "") -> Path:
+def build_data_disk(
+    shell: str = "", name: str = "kosmos-data.img", extra: str = "", menu_timeout: int = 30
+) -> Path:
     """Build the system volume: the ReactOS-shaped tree, with KOSMOS on it.
 
     The layout is the one a Windows installation has, so that a program which
@@ -693,6 +695,23 @@ def build_data_disk(shell: str = "", name: str = "kosmos-data.img", extra: str =
 
     # `BOOT.CFG` chooses the shell for this volume.  The tests use it to boot the
     # text shell, which is the one that can be driven by typing.
+    # The boot menu waits for BOOT.INI's timeout.  The test volumes set it to
+    # zero: a menu is right for a user and wrong for a machine under test, which
+    # would otherwise spend half a minute of every run looking at it.
+    boot_ini = DATA_DIR / "BOOT.INI"
+    if menu_timeout != 30 and boot_ini.is_file():
+        staged = BUILD / "BOOT.INI"
+        text = boot_ini.read_text()
+        staged.write_text(
+            "\n".join(
+                f"timeout={menu_timeout}" if line.strip().lower().startswith("timeout=") else line
+                for line in text.splitlines()
+            )
+            + "\n"
+        )
+        mcopy(image, staged, "BOOT.INI")
+        staged.unlink()
+
     if shell or extra:
         config = BUILD / "BOOT.CFG"
         lines = ["# Read by the kernel at boot; see boot_command_line()."]
@@ -709,7 +728,10 @@ def build_data_disk(shell: str = "", name: str = "kosmos-data.img", extra: str =
 
 
 def mcopy(image: Path, source: Path, dest: str) -> None:
-    run([tool("mcopy", Path("/usr/bin/mcopy")), "-i", str(image), str(source), f"::{dest}"])
+    # `-o` overwrites.  Without it mtools refuses to replace an existing file,
+    # which matters because the volume is built in passes: the files from `disk/`
+    # go on first, then the generated ones replace some of them.
+    run([tool("mcopy", Path("/usr/bin/mcopy")), "-o", "-i", str(image), str(source), f"::{dest}"])
 
 
 def mmd(image: Path, directory: str, *, ignore_exists: bool = False) -> None:
@@ -962,7 +984,7 @@ def pixel_at(image: tuple[int, int, bytes], x: int, y: int) -> tuple[int, int, i
 
 def text_volume() -> Path:
     """The system volume, configured to boot the text shell."""
-    return build_data_disk(shell="CMD.EXE", name="kosmos-data-text.img")
+    return build_data_disk(shell="CMD.EXE", name="kosmos-data-text.img", menu_timeout=0)
 
 
 def crash_volume() -> Path:
@@ -971,7 +993,7 @@ def crash_volume() -> Path:
     Used to verify the crash screen and its dump.  A crash that has to be caused
     by breaking something cannot be tested repeatedly; this one is a command.
     """
-    return build_data_disk(extra="crash", name="kosmos-data-crash.img")
+    return build_data_disk(extra="crash", name="kosmos-data-crash.img", menu_timeout=0)
 
 
 def cmd_test(args: argparse.Namespace) -> int:
@@ -1050,6 +1072,7 @@ def cmd_test(args: argparse.Namespace) -> int:
                 text=True,
             )
 
+        failures += boot_menu_test(target, image)
         failures += desktop_test(target, image)
         failures += crash_test(target, image)
 
@@ -1088,6 +1111,64 @@ CRASH_POINTS = [
     ("the screen is the crash green", 900, 120, 0x2A, 0x79, 0x2F),
     ("the QR code has its quiet zone", 100, 470, 0xFF, 0xFF, 0xFF),
 ]
+
+
+def boot_menu_test(target: str, image: Path) -> int:
+    """Boot the volume a user would boot and check the boot menu appears.
+
+    The menu is the way out of a bad entry, so its presence is worth asserting:
+    a machine that boots straight through has lost the ability to be recovered by
+    the person in front of it.
+    """
+    step(f"Boot menu test ({target.upper()})")
+    # A short countdown: the point of the test is that the menu appears, and a
+    # thirty second wait would outlast the session.
+    data = build_data_disk(menu_timeout=3)
+    serial = BUILD / f"bootmenu-{target}.log"
+    shot = BUILD / f"bootmenu-{target}.ppm"
+    png = BUILD / f"bootmenu-{target}.png"
+    if shot.exists():
+        shot.unlink()
+
+    command = [
+        sys.executable,
+        str(ROOT / "tools/qemu_session.py"),
+        "--image", str(image),
+        "--serial", str(serial),
+        "--shot", str(shot),
+        "--quiet",
+    ]
+    if data.is_file():
+        command += ["--data", str(data)]
+    if target == "uefi":
+        command += ["--uefi"]
+
+    failures = 0
+    result = subprocess.run(command, env=CTX.cargo_env(), capture_output=True, text=True)
+    if result.returncode != 0:
+        print(result.stdout)
+        print(result.stderr, file=sys.stderr)
+        print(f"  {target}: the boot menu session did not complete", file=sys.stderr)
+        return 1
+
+    output = serial.read_text(errors="replace") if serial.is_file() else ""
+    # The menu reads BOOT.INI and reports what it found; two entries are what
+    # the shipped volume has.
+    for label, needle in [
+        ("the boot menu was read", "boot menu: 2 entries"),
+        ("the countdown is running", "timeout 3s"),
+    ]:
+        ok = needle in output
+        check(f"  {target}: {label}", ok, "" if ok else f"missing {needle!r}")
+        failures += 0 if ok else 1
+
+    if shot.is_file():
+        subprocess.run(
+            [sys.executable, str(ROOT / "tools/ppm2png.py"), str(shot), str(png)],
+            capture_output=True,
+            text=True,
+        )
+    return failures
 
 
 def crash_test(target: str, image: Path) -> int:
@@ -1177,7 +1258,7 @@ def desktop_test(target: str, image: Path) -> int:
     then proves what they produced.
     """
     step(f"Desktop test ({target.upper()})")
-    data = build_data_disk()
+    data = build_data_disk(menu_timeout=0)
     serial = BUILD / f"desktop-{target}.log"
     shot = BUILD / f"desktop-{target}.ppm"
     png = BUILD / f"desktop-{target}.png"
