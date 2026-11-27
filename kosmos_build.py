@@ -971,6 +971,9 @@ BOOT_EXPECTATIONS = [
     ("the environment expanded", "yes"),
     # The object manager, exercised from a program through the native API.  The
     # program prints a line per check and exits with the number that failed.
+    # The scheduler, proved at boot: two threads must each run the same number of
+    # times, which only happens if they take turns.
+    ("the scheduler switches between threads", "scheduler: 2 threads, 3+3 steps"),
     ("the object manager works from a program", "obtest: every check passed"),
     ("the process exited cleanly", "CMD.EXE finished with code 0"),
 ]

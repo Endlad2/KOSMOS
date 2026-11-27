@@ -207,6 +207,56 @@ pub fn allocate_zeroed() -> Option<u64> {
     Some(address)
 }
 
+/// Allocate `count` frames that are contiguous in physical memory.
+///
+/// A thread's stack has to be one run of frames: the stack pointer walks
+/// straight down through it, and a gap in the middle is a page fault at an
+/// address that looks perfectly reasonable.  That is what happened the first
+/// time threads were created - the allocator handed back whichever frames were
+/// free, the stack spanned a hole, and the first push past the hole faulted in
+/// the middle of nowhere.
+///
+/// Returns the address of the first frame.  Zeroed, like every frame handed out.
+pub fn allocate_contiguous(count: usize) -> Option<u64> {
+    if count == 0 {
+        return None;
+    }
+    if count == 1 {
+        return allocate_zeroed();
+    }
+
+    // SAFETY: as in `allocate_zeroed`.
+    let bitmap = unsafe { &mut *core::ptr::addr_of_mut!(BITMAP) };
+    let total = FRAME_COUNT.load(Ordering::Relaxed) as usize;
+    if count > total {
+        return None;
+    }
+
+    // The first run of `count` free frames.  Restarting the scan from the
+    // beginning after each candidate that does not fit keeps this simple; a
+    // stack is allocated once per thread, not in a hot loop.
+    let mut start = 0usize;
+    while start + count <= total {
+        let fits = (start..start + count).all(|frame| !test_bit(bitmap, frame));
+        if fits {
+            for frame in start..start + count {
+                set_bit(bitmap, frame);
+            }
+            FREE_COUNT.fetch_sub(count, Ordering::Relaxed);
+            NEXT_HINT.store((start + count) % total.max(1), Ordering::Relaxed);
+
+            let address = start as u64 * FRAME_SIZE;
+            // SAFETY: the frames are inside the identity map and now owned.
+            unsafe {
+                core::ptr::write_bytes(address as *mut u8, 0, (count as u64 * FRAME_SIZE) as usize);
+            }
+            return Some(address);
+        }
+        start += 1;
+    }
+    None
+}
+
 /// Return a frame to the allocator.
 ///
 /// # Safety

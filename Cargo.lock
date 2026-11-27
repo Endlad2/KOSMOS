@@ -125,6 +125,7 @@ dependencies = [
  "kosmos-pe",
  "kosmos-port-io",
  "kosmos-rtc",
+ "kosmos-sched",
  "kosmos-screen",
  "kosmos-serial",
  "kosmos-splash",
@@ -174,6 +175,10 @@ version = "0.1.0"
 dependencies = [
  "kosmos-nt",
 ]
+
+[[package]]
+name = "kosmos-sched"
+version = "0.1.0"
 
 [[package]]
 name = "kosmos-screen"

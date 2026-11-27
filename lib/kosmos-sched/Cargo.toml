@@ -1,0 +1,8 @@
+[package]
+name = "kosmos-sched"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The scheduler's policy: run queues, priorities, blocking and waking"
+
+[dependencies]

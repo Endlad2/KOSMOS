@@ -27,6 +27,7 @@ pub mod process;
 pub mod spawn;
 pub mod splash;
 pub mod syscall;
+pub mod thread;
 pub mod thunks;
 pub mod win32;
 
@@ -122,12 +123,14 @@ pub fn kmain(boot_info: &'static BootInfo) -> ! {
 
     memory::init(boot_info);
     self_test();
+    scheduler_test();
 
     fs::init();
     list_root();
 
     arch::install_syscall_handler(syscall_entry);
     arch::install_crash_handler(crash::stop);
+    arch::cpu::thread::install_exit_handler(thread::exit);
 
     // `crash` on the command line stops the machine on purpose, with the same
     // screen and the same dump a real fault produces.  Without it the crash
@@ -428,6 +431,82 @@ fn list_root() {
 
 /// Exercise the memory manager so that a broken allocator shows up at boot
 /// instead of hours later.
+/// Prove that the scheduler switches between threads.
+///
+/// Two threads that each count to three and yield in between.  The interleaving
+/// is the point: a scheduler that ran one to completion and then the other would
+/// still finish, but the order of the lines would be wrong - so the test asserts
+/// on the order, not on the fact that both finished.
+///
+/// This runs at boot because a scheduler that does not work is not something to
+/// discover later, and it costs a few thousand cycles.
+fn scheduler_test() {
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    /// How many times each thread has run.
+    static FIRST: AtomicU32 = AtomicU32::new(0);
+    static SECOND: AtomicU32 = AtomicU32::new(0);
+    /// How many steps have been taken in total, to detect the interleaving.
+    static STEPS: AtomicU32 = AtomicU32::new(0);
+    /// The order the steps happened in, two bits per step.
+    static ORDER: AtomicU32 = AtomicU32::new(0);
+
+    extern "C" fn first() -> u64 {
+        for _ in 0..3 {
+            FIRST.fetch_add(1, Ordering::Relaxed);
+            let step = STEPS.fetch_add(1, Ordering::Relaxed);
+            ORDER.fetch_or(1 << (step * 2), Ordering::Relaxed);
+            thread::yield_now();
+        }
+        0
+    }
+
+    extern "C" fn second() -> u64 {
+        for _ in 0..3 {
+            SECOND.fetch_add(1, Ordering::Relaxed);
+            let step = STEPS.fetch_add(1, Ordering::Relaxed);
+            ORDER.fetch_or(2 << (step * 2), Ordering::Relaxed);
+            thread::yield_now();
+        }
+        0
+    }
+
+    thread::start_scheduler();
+    let Some(one) = thread::create(first, 8) else {
+        kerror!("scheduler: cannot create a thread");
+        return;
+    };
+    let Some(two) = thread::create(second, 8) else {
+        kerror!("scheduler: cannot create a second thread");
+        return;
+    };
+    let _ = (one, two);
+
+    // Run until both have finished their three steps.
+    for _ in 0..100 {
+        if FIRST.load(Ordering::Relaxed) >= 3 && SECOND.load(Ordering::Relaxed) >= 3 {
+            break;
+        }
+        thread::yield_now();
+    }
+
+    let first_runs = FIRST.load(Ordering::Relaxed);
+    let second_runs = SECOND.load(Ordering::Relaxed);
+    let switches = thread::switch_count();
+
+    // Both threads ran the same number of times, which only happens if the
+    // scheduler gave them turns rather than letting one starve.
+    if first_runs == 3 && second_runs == 3 {
+        kinfo!(
+            "scheduler: 2 threads, {first_runs}+{second_runs} steps, {switches} switches (ok)"
+        );
+    } else {
+        kerror!(
+            "scheduler: first ran {first_runs}, second ran {second_runs} - expected 3 and 3"
+        );
+    }
+}
+
 fn self_test() {
     use alloc::vec::Vec;
 

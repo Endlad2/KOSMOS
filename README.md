@@ -292,10 +292,16 @@ Working today:
 * A PS/2 mouse, a software cursor, and a graphical shell with a desktop,
   a taskbar with a live clock, and a start menu
 * Window classes, a message loop, device contexts and clipped drawing
+* An object manager: reference counted objects, a handle table with generations,
+  and dispatcher objects that can be waited on
+* Kernel threads with a priority scheduler, round-robin within a priority, and a
+  context switch
 
 Not yet:
 
-* Threads and scheduling; programs run to completion one at a time
+* Preemptive scheduling of user programs; kernel threads switch, programs still
+  run to completion
+* Per-thread address spaces: every thread shares one page table today
 * The native API beyond the handful of functions `kernel32` needs
 * Pipes, `NUL`, and input redirection
 * Overlapping windows: there is one window per shell and no z-order dragging

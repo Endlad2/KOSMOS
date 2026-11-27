@@ -7,6 +7,7 @@ pub mod mouse;
 pub mod pic;
 pub mod pit;
 pub mod syscall;
+pub mod thread;
 pub mod usermode;
 pub mod win64;
 
