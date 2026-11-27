@@ -79,6 +79,20 @@ extern "win64" {
         timeout: *const i64,
     ) -> i32;
     fn NtYieldExecution() -> i32;
+    fn NtCreateThreadEx(
+        handle: *mut usize,
+        access: u32,
+        attributes: *mut core::ffi::c_void,
+        process: usize,
+        start: u64,
+        parameter: u64,
+        flags: u32,
+        zero_bits: usize,
+        stack_reserve: usize,
+        stack_commit: usize,
+        attribute_list: *mut core::ffi::c_void,
+    ) -> i32;
+
     fn NtDuplicateObject(
         source_process: usize,
         source: usize,
@@ -387,6 +401,56 @@ pub extern "win64" fn mainCRTStartup(
     // Yielding is allowed and does nothing when a program is alone.
     // SAFETY: no arguments.
     check("yielding succeeds", unsafe { NtYieldExecution() } == STATUS_SUCCESS);
+
+    // A thread really runs in user space, and its parameter arrives where a
+    // Windows thread procedure expects it.
+    {
+        static mut THREAD_SAW: u64 = 0;
+        static mut THREAD_RAN: u32 = 0;
+
+        extern "win64" fn thread_main(parameter: u64) -> u32 {
+            // SAFETY: this static is only written by this thread, once.
+            unsafe {
+                THREAD_SAW = parameter;
+                THREAD_RAN = 1;
+            }
+            0
+        }
+
+        let mut handle: usize = 0;
+        // SAFETY: the out parameter is a local.
+        let created = unsafe {
+            NtCreateThreadEx(
+                &mut handle,
+                0x1F_FFFF,
+                core::ptr::null_mut(),
+                0,
+                thread_main as usize as u64,
+                0xC0FFEE,
+                0,
+                0,
+                0,
+                0,
+                core::ptr::null_mut(),
+            )
+        };
+        check("a thread is created", created == STATUS_SUCCESS && handle != 0);
+
+        if handle != 0 {
+            // SAFETY: the handle is live.
+            unsafe {
+                // A thread is a waitable object, so the ordinary wait runs it and
+                // returns when it has finished.
+                check(
+                    "waiting for it succeeds",
+                    NtWaitForSingleObject(handle, 0, core::ptr::null()) == STATUS_SUCCESS,
+                );
+                check("the thread actually ran", THREAD_RAN == 1);
+                check("it received its parameter", THREAD_SAW == 0xC0FFEE);
+                NtClose(handle);
+            }
+        }
+    }
 
     // SAFETY: single threaded, and the value is read once.
     let failures = unsafe { FAILURES };

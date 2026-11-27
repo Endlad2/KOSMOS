@@ -167,11 +167,25 @@ pub fn run_image(name: &str, entry: u64, _image_base: u64, _image_size: u64) -> 
         process.release();
         return -1;
     }
-    // mov eax, 1 (exit); int 0x80
+    // The trampoline a program returns into.  It takes the procedure's return
+    // value as the exit code and asks for exit:
+    //
+    //   mov edi, eax      the value the procedure returned
+    //   mov eax, 1        syscall 1 is exit
+    //   int 0x80
+    //
+    // `edi` *must* be set.  The system call takes its argument from `rdi`, and
+    // without this the exit code was whatever happened to be in that register -
+    // for the main program a harmless leftover, but for a thread the address it
+    // was entered at, which made every thread look like it exited with a pointer.
     // SAFETY: the trampoline page is mapped, writable and executable.
     unsafe {
         let code = EXIT_TRAMPOLINE as *mut u8;
-        core::ptr::copy_nonoverlapping([0xB8u8, 1, 0, 0, 0, 0xCD, 0x80].as_ptr(), code, 7);
+        core::ptr::copy_nonoverlapping(
+            [0x89u8, 0xC7, 0xB8, 1, 0, 0, 0, 0xCD, 0x80].as_ptr(),
+            code,
+            9,
+        );
         // The return address the program sees on entry.
         core::ptr::write_volatile((STACK_TOP - 8) as *mut u64, EXIT_TRAMPOLINE);
     }

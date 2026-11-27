@@ -246,6 +246,12 @@ pub trait Host {
         timeout_millis: u64,
     ) -> Option<Option<usize>>;
 
+    /// Create a thread that runs in user space.
+    ///
+    /// Returns a thread id, which is what `NtWaitForSingleObject` on the thread
+    /// handle waits for.
+    fn create_user_thread(&mut self, start: u64, parameter: u64) -> Option<u32>;
+
     /// Give up the CPU to another thread of the same priority.
     fn yield_thread(&mut self);
 

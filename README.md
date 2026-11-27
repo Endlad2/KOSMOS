@@ -296,6 +296,9 @@ Working today:
   and dispatcher objects that can be waited on
 * Kernel threads with a priority scheduler, round-robin within a priority, and a
   context switch
+* User threads: a program can start one, it runs in ring 3, and its handle is a
+  waitable object like any other
+* Mutants and semaphores, and waiting on several objects at once
 
 Not yet:
 

@@ -37,6 +37,8 @@ pub enum Kind {
     Semaphore,
     /// A process that has finished, which is what waiting on one means.
     Process,
+    /// A thread: signalled when it exits.
+    Thread,
 }
 
 /// The body of an object.
@@ -49,6 +51,8 @@ pub enum Body {
     Semaphore { dispatcher: DispatcherHeader, count: i32, limit: i32 },
     /// A process that has exited, with its exit code.
     Process { dispatcher: DispatcherHeader, exit_code: i32 },
+    /// A thread, and the kernel thread behind it.
+    Thread { dispatcher: DispatcherHeader, thread: u64, exit_code: i32 },
 }
 
 impl Body {
@@ -59,6 +63,7 @@ impl Body {
             Body::Mutant { dispatcher, .. } => dispatcher,
             Body::Semaphore { dispatcher, .. } => dispatcher,
             Body::Process { dispatcher, .. } => dispatcher,
+            Body::Thread { dispatcher, .. } => dispatcher,
         }
     }
 
@@ -69,6 +74,7 @@ impl Body {
             Body::Mutant { .. } => Kind::Mutant,
             Body::Semaphore { .. } => Kind::Semaphore,
             Body::Process { .. } => Kind::Process,
+            Body::Thread { .. } => Kind::Thread,
         }
     }
 }
@@ -95,6 +101,7 @@ static EVENT_TYPE: ObjectType = ObjectType::new("Event", 1, None);
 static MUTANT_TYPE: ObjectType = ObjectType::new("Mutant", 2, None);
 static SEMAPHORE_TYPE: ObjectType = ObjectType::new("Semaphore", 3, None);
 static PROCESS_TYPE: ObjectType = ObjectType::new("Process", 4, None);
+static THREAD_TYPE: ObjectType = ObjectType::new("Thread", 5, None);
 
 /// The type an object of a kind belongs to.
 fn type_of(kind: Kind) -> &'static ObjectType {
@@ -103,6 +110,7 @@ fn type_of(kind: Kind) -> &'static ObjectType {
         Kind::Mutant => &MUTANT_TYPE,
         Kind::Semaphore => &SEMAPHORE_TYPE,
         Kind::Process => &PROCESS_TYPE,
+        Kind::Thread => &THREAD_TYPE,
     }
 }
 
@@ -248,6 +256,46 @@ pub fn create_semaphore(initial: i32, limit: i32, access: u32) -> Option<u32> {
         return None;
     }
     Some(handle.as_u32())
+}
+
+/// The object that stands for a thread, by kernel thread id.
+static mut THREAD_OBJECTS: Vec<(u64, *mut ObjectHeader)> = Vec::new();
+
+/// Create the object that a thread handle names.
+///
+/// A thread is waitable, so it is a dispatcher object like any other: waiting on
+/// it means "let it run, and tell me when it has finished".  Making it a real
+/// object rather than a special case is what lets `NtWaitForSingleObject` and
+/// `WaitForMultipleObjects` work on a thread without knowing what a thread is.
+pub fn create_thread_object(thread: u64, access: u32) -> Option<u32> {
+    let header = create(
+        Kind::Thread,
+        Body::Thread { dispatcher: DispatcherHeader::new(false), thread, exit_code: 0 },
+    );
+    // SAFETY: the header was just created and is live.
+    unsafe {
+        (*core::ptr::addr_of_mut!(THREAD_OBJECTS)).push((thread, header));
+        let handle = handles().open(header, access);
+        if handle.is_null() {
+            return None;
+        }
+        Some(handle.as_u32())
+    }
+}
+
+/// Note that a thread has exited, which signals its object.
+pub fn thread_exited(thread: u64, exit_code: i32) {
+    // SAFETY: single threaded.
+    unsafe {
+        let list = &mut *core::ptr::addr_of_mut!(THREAD_OBJECTS);
+        if let Some((_, header)) = list.iter().find(|(id, _)| *id == thread) {
+            let body = body_of(*header);
+            if let Body::Thread { dispatcher, exit_code: code, .. } = body {
+                *code = exit_code;
+                dispatcher.signal();
+            }
+        }
+    }
 }
 
 /// Set an object to signalled.
@@ -397,6 +445,21 @@ pub fn wait(handle: u32, access: u32, timeout_millis: u64) -> Option<bool> {
                         }
                     }
                 };
+                if !taken {
+                    // A thread is not merely signalled: it has to be run.  There
+                    // is no preemptive scheduling of user code, so waiting on a
+                    // thread is what starts it - and the wait returns when it has
+                    // finished, which is exactly the contract.
+                    if let Body::Thread { thread, .. } = body_of(header) {
+                        let id = *thread;
+                        crate::thread::run_user(id);
+                        // Look again at once: the thread has now finished, so its
+                        // object is signalled and the wait is over.  Falling
+                        // through to the halt below would sleep on a condition
+                        // that is already true.
+                        continue;
+                    }
+                }
                 if taken {
                     return Some(true);
                 }

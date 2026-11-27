@@ -27,7 +27,7 @@ global_asm!(
     r#"
 .global kosmos_user_enter
 kosmos_user_enter:
-    // rdi = entry point, rsi = user stack top
+    // rdi = entry point, rsi = user stack top, rcx = argument for the thread
     //
     // Everything the caller had in a callee-saved register is pushed onto the
     // kernel stack first.  It has to be: user code and the system calls it makes
@@ -41,13 +41,16 @@ kosmos_user_enter:
     push r14
     push r15
 
-    // Save the current kernel stack pointer.  RIP-relative addressing cannot
-    // carry an index register, so the base is loaded first.
-    lea rdx, [rip + kosmos_kernel_stack]
-    mov rcx, [rip + kosmos_kernel_depth]
-    mov [rdx + rcx * 8], rsp
-    inc rcx
-    mov [rip + kosmos_kernel_depth], rcx
+    // Save the current kernel stack pointer, into the *running thread's* record
+    // rather than into a stack of them.
+    //
+    // The old version kept a global array with a depth counter, which is correct
+    // only while entries and exits nest LIFO.  Two user threads that interleave -
+    // which is exactly what a scheduler does - break that: the one that exits
+    // first pops the depth that belongs to the other, and restores a stack it was
+    // never on.  One pointer per thread cannot get this wrong.
+    mov rdx, [rip + kosmos_saved_rsp]
+    mov [rdx], rsp
 
     // User data segment everywhere; the kernel's segments are restored on the
     // way out by the interrupt stub.
@@ -57,7 +60,9 @@ kosmos_user_enter:
     mov fs, ax
     mov gs, ax
 
-    // The frame iretq pops.
+    // The frame iretq pops.  `rcx` is deliberately left alone: a thread started
+    // by `CreateThread` receives its parameter there, and nothing between the
+    // call and the `iretq` touches it.
     push 0x23            // ss
     push rsi             // rsp
     push 0x202           // rflags: IF set, reserved bit set
@@ -69,11 +74,8 @@ kosmos_user_enter:
 kosmos_user_exit:
     // rdi = exit code, returned to the caller in rax
     mov rax, rdi
-    lea rdx, [rip + kosmos_kernel_stack]
-    mov rcx, [rip + kosmos_kernel_depth]
-    dec rcx
-    mov [rip + kosmos_kernel_depth], rcx
-    mov rsp, [rdx + rcx * 8]
+    mov rdx, [rip + kosmos_saved_rsp]
+    mov rsp, [rdx]
 
     // Restore the caller's callee-saved registers, in reverse order.
     pop r15
@@ -90,13 +92,13 @@ kosmos_user_exit:
     mov gs, cx
     ret
 
-.global kosmos_kernel_stack
-kosmos_kernel_stack:
-    .quad 0, 0, 0, 0, 0, 0, 0, 0
-
-.global kosmos_kernel_depth
-kosmos_kernel_depth:
+// Where the running thread's saved kernel stack pointer lives.  A pointer to a
+// field in the thread record, updated on every switch; the assembly above
+// dereferences it rather than addressing a fixed global.
+.global kosmos_saved_rsp
+kosmos_saved_rsp:
     .quad 0
+
 "#
 );
 
@@ -120,9 +122,30 @@ extern "C" {
 /// anything the kernel still needs.  The kernel stack recorded in the TSS must
 /// be valid, because the first interrupt the user thread takes lands there.
 pub unsafe fn enter(entry: u64, stack_top: u64) -> u64 {
+    enter_with(entry, stack_top, 0)
+}
+
+/// Drop to ring 3 with an argument for the thread's entry point.
+///
+/// The argument arrives in `rcx`, which is where a Windows thread procedure
+/// expects its parameter.  It is passed through untouched by the `iretq`, which
+/// is what makes a program's `CreateThread` callback work without a wrapper.
+///
+/// # Safety
+/// As [`enter`].
+pub unsafe fn enter_with(entry: u64, stack_top: u64, argument: u64) -> u64 {
     // SAFETY: the assembly routine saves the kernel stack and iretqs into the
     // user entry point.
-    kosmos_user_enter(entry, stack_top)
+    let code: u64;
+    core::arch::asm!(
+        "call {enter}",
+        enter = in(reg) kosmos_user_enter as usize,
+        in("rdi") entry,
+        in("rsi") stack_top,
+        in("rcx") argument,
+        lateout("rax") code,
+    );
+    code
 }
 
 /// Leave ring 3 and return to the kernel, carrying `code`.
@@ -154,39 +177,59 @@ pub unsafe fn exit_to_kernel(code: i32) -> ! {
 /// `kernel_stack_top` must point at the top of a kernel stack that nobody else
 /// is using.
 pub unsafe fn enter_nested(entry: u64, stack_top: u64, kernel_stack_top: u64) -> u64 {
-    // The saved stack pointer goes in a static array, not in a local.
+    // The previous `rsp0` goes in memory, not in a local: the child runs
+    // arbitrary code in between and is entitled to clobber every register this
+    // function might otherwise keep it in.
     //
-    // A local would live in a callee-saved register, and the whole point of a
-    // nested entry is that the child runs arbitrary code in between - code that
-    // is entitled to clobber every register it likes.  Anything this function
-    // needs after the child returns has to be in memory.
-    /// How deep [`enter_nested`] may recurse.
-    const MAX_NESTING: usize = 8;
-
-    let index = NESTING.load(Ordering::Relaxed);
-    if index >= MAX_NESTING {
-        return u64::MAX;
-    }
-    // SAFETY: single threaded, and `index` is unique to this nesting level.
-    unsafe {
-        SAVED_RSP0[index] = gdt::kernel_stack();
-    }
-    NESTING.store(index + 1, Ordering::Relaxed);
+    // Where the *saved stack pointer* lives is the thread's business, not this
+    // function's: the switch points it at the incoming thread's own field, so a
+    // nested or interleaved entry cannot make another thread resume on the wrong
+    // stack.  Setting it here would give every caller the same slot.
+    let previous_rsp0 = gdt::kernel_stack();
+    // Where the caller's entry saved its stack pointer.  A nested entry shares
+    // the thread, so it shares one slot - and the only way for both to work is
+    // for this one to put back what it found.
+    let previous_slot = saved_rsp();
+    let mut saved: u64 = 0;
+    set_saved_rsp(&mut saved);
 
     gdt::set_kernel_stack(kernel_stack_top);
     let code = kosmos_user_enter(entry, stack_top);
 
-    NESTING.store(index, Ordering::Relaxed);
-    // SAFETY: see above.
-    gdt::set_kernel_stack(unsafe { SAVED_RSP0[index] });
+    // SAFETY: restoring what was there before.
+    set_saved_rsp(previous_slot);
+    gdt::set_kernel_stack(previous_rsp0);
     code
 }
 
-/// Saved `rsp0` values, one per nesting level.
-static mut SAVED_RSP0: [u64; 8] = [0; 8];
+/// Tell the ring 3 entry and exit paths where to save this thread's kernel
+/// stack pointer.
+///
+/// Called on every thread switch with a pointer to the incoming thread's own
+/// field, which is what makes user threads independent: each resumes on the
+/// stack it was suspended on, whatever order they exit in.
+///
+/// # Safety
+/// `slot` must point at a `u64` that lives as long as the thread.
+pub unsafe fn set_saved_rsp(slot: *mut u64) {
+    extern "C" {
+        /// The global the ring 3 assembly dereferences.
+        static mut kosmos_saved_rsp: *mut u64;
+    }
+    core::ptr::write_volatile(&raw mut kosmos_saved_rsp, slot);
+}
 
-/// How many levels are currently inside [`enter_nested`].
-static NESTING: AtomicUsize = AtomicUsize::new(0);
+/// Where the ring 3 entry and exit paths currently save the kernel stack
+/// pointer.
+///
+/// Read it before changing it: a nested entry has to put back what it found, or
+/// the program that started the nested one will resume on the wrong stack.
+pub unsafe fn saved_rsp() -> *mut u64 {
+    extern "C" {
+        static mut kosmos_saved_rsp: *mut u64;
+    }
+    core::ptr::read_volatile(&raw const kosmos_saved_rsp)
+}
 
 /// Set the stack the CPU switches to when an interrupt arrives from ring 3.
 ///

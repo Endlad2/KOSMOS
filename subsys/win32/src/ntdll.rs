@@ -335,6 +335,41 @@ pub extern "win64" fn NtWaitForMultipleObjects(
     }
 }
 
+/// `NtCreateThreadEx`.
+///
+/// The thread starts at `start` in the caller's address space, with `parameter`
+/// in `rcx` - where a Windows thread procedure expects it.  The handle returned
+/// can be waited on.
+///
+/// The `flags` and the two attribute-list pointers are accepted and ignored: they
+/// select a suspended start or a custom stack size, neither of which exists yet.
+#[no_mangle]
+pub extern "win64" fn NtCreateThreadEx(
+    handle: *mut HANDLE,
+    _access: u32,
+    _attributes: LPVOID,
+    _process: HANDLE,
+    start: u64,
+    parameter: u64,
+    _flags: u32,
+    _zero_bits: usize,
+    _stack_reserve: usize,
+    _stack_commit: usize,
+    _attribute_list: LPVOID,
+) -> i32 {
+    if handle.is_null() || start == 0 {
+        return status_of("STATUS_INVALID_PARAMETER");
+    }
+    match with_host(|host| host.create_user_thread(start, parameter)) {
+        Some(id) => {
+            // SAFETY: the caller supplied an out parameter.
+            unsafe { *handle = id as usize as HANDLE };
+            STATUS_SUCCESS
+        }
+        None => status_of("STATUS_INSUFFICIENT_RESOURCES"),
+    }
+}
+
 /// `NtYieldExecution`.
 #[no_mangle]
 pub extern "win64" fn NtYieldExecution() -> i32 {

@@ -396,6 +396,18 @@ impl Host for KernelHost {
         crate::objects::wait_multiple(handles, wait_all, timeout_millis)
     }
 
+    fn create_user_thread(&mut self, start: u64, parameter: u64) -> Option<u32> {
+        // A stack for the thread.  Its own, not shared with the thread that
+        // started it: two threads on one stack overwrite each other's frames, and
+        // the failure looks like a random corruption somewhere else entirely.
+        const STACK: usize = 64 * 1024;
+        let base = self.map_user_memory(STACK)?;
+        let id = crate::thread::create_user(start, parameter, base, STACK as u64, 8)?;
+        // A handle to the thread, so that waiting on it goes through the object
+        // manager like any other wait.
+        crate::objects::create_thread_object(id, THREAD_ALL_ACCESS)
+    }
+
     fn yield_thread(&mut self) {
         crate::thread::yield_now();
     }
@@ -490,6 +502,8 @@ const EVENT_MODIFY_STATE: u32 = 0x0002_0000;
 const SYNCHRONIZE: u32 = 0x0010_0000;
 /// Everything a mutant can be opened with.
 const MUTANT_ALL_ACCESS: u32 = 0x1F_0001;
+/// Everything a thread can be opened with.
+const THREAD_ALL_ACCESS: u32 = 0x1F_FFFF;
 /// The right to release a semaphore.
 const SEMAPHORE_MODIFY_STATE: u32 = 0x0002_0000;
 /// Everything a semaphore can be opened with.
