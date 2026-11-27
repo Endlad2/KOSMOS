@@ -220,6 +220,35 @@ pub trait Host {
     /// Returns whether it signalled.  A timeout of zero polls.
     fn wait_for_object(&mut self, handle: u32, timeout_millis: u64) -> Option<bool>;
 
+    /// Create a mutant, signalled when nobody owns it.
+    fn create_mutant(&mut self, initial_owner: bool) -> Option<u32>;
+
+    /// Release a mutant, giving it up.
+    ///
+    /// Returns the previous recursion count.
+    fn release_mutant(&mut self, handle: u32) -> Option<i32>;
+
+    /// Create a counting semaphore.
+    fn create_semaphore(&mut self, initial: i32, limit: i32) -> Option<u32>;
+
+    /// Release a semaphore, raising its count.
+    ///
+    /// Returns the count before the release.
+    fn release_semaphore(&mut self, handle: u32, count: i32) -> Option<i32>;
+
+    /// Wait on several objects, waiting for any one or for all of them.
+    ///
+    /// Returns the index that satisfied the wait, or `None` on a timeout.
+    fn wait_for_objects(
+        &mut self,
+        handles: &[u32],
+        wait_all: bool,
+        timeout_millis: u64,
+    ) -> Option<Option<usize>>;
+
+    /// Give up the CPU to another thread of the same priority.
+    fn yield_thread(&mut self);
+
     /// Close an object handle, reporting whether the object's last reference
     /// went away.  `None` when the handle is not an object this system knows.
     fn close_object(&mut self, handle: u32) -> Option<bool>;

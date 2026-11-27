@@ -56,6 +56,29 @@ extern "win64" {
     fn NtResetEvent(handle: usize, previous: *mut i32) -> i32;
     fn NtWaitForSingleObject(handle: usize, alertable: u8, timeout: *const i64) -> i32;
     fn NtClose(handle: usize) -> i32;
+    fn NtCreateMutant(
+        handle: *mut usize,
+        access: u32,
+        attributes: *mut core::ffi::c_void,
+        initial_owner: u8,
+    ) -> i32;
+    fn NtReleaseMutant(handle: usize, previous: *mut i32) -> i32;
+    fn NtCreateSemaphore(
+        handle: *mut usize,
+        access: u32,
+        attributes: *mut core::ffi::c_void,
+        initial: i32,
+        limit: i32,
+    ) -> i32;
+    fn NtReleaseSemaphore(handle: usize, count: i32, previous: *mut i32) -> i32;
+    fn NtWaitForMultipleObjects(
+        count: u32,
+        handles: *const usize,
+        wait_type: i32,
+        alertable: u8,
+        timeout: *const i64,
+    ) -> i32;
+    fn NtYieldExecution() -> i32;
     fn NtDuplicateObject(
         source_process: usize,
         source: usize,
@@ -252,6 +275,118 @@ pub extern "win64" fn mainCRTStartup(
             }
         }
     }
+
+    // A mutant is signalled when nobody owns it, and releasing it wakes a waiter.
+    {
+        let mut handle: usize = 0;
+        // SAFETY: the out parameter is a local.
+        let created = unsafe {
+            NtCreateMutant(&mut handle, 0x1F_0001, core::ptr::null_mut(), 0)
+        };
+        check("a mutant is created unowned", created == STATUS_SUCCESS && handle != 0);
+        if handle != 0 {
+            let zero: i64 = 0;
+            // SAFETY: the handle is live.
+            unsafe {
+                check(
+                    "an unowned mutant can be taken",
+                    NtWaitForSingleObject(handle, 0, &zero) == STATUS_SUCCESS,
+                );
+                check(
+                    "a taken mutant is no longer free",
+                    NtWaitForSingleObject(handle, 0, &zero) == STATUS_TIMEOUT,
+                );
+                let mut previous: i32 = 0;
+                check(
+                    "releasing it succeeds",
+                    NtReleaseMutant(handle, &mut previous) == STATUS_SUCCESS,
+                );
+                check(
+                    "after the release it can be taken again",
+                    NtWaitForSingleObject(handle, 0, &zero) == STATUS_SUCCESS,
+                );
+                NtReleaseMutant(handle, core::ptr::null_mut());
+                NtClose(handle);
+            }
+        }
+    }
+
+    // A semaphore counts, and releasing it raises the count.
+    {
+        let mut handle: usize = 0;
+        // SAFETY: the out parameter is a local.
+        let created = unsafe {
+            NtCreateSemaphore(&mut handle, 0x1F_0003, core::ptr::null_mut(), 1, 3)
+        };
+        check("a semaphore is created", created == STATUS_SUCCESS && handle != 0);
+        if handle != 0 {
+            let zero: i64 = 0;
+            // SAFETY: the handle is live.
+            unsafe {
+                check(
+                    "a semaphore with a count can be taken",
+                    NtWaitForSingleObject(handle, 0, &zero) == STATUS_SUCCESS,
+                );
+                check(
+                    "and is empty at zero",
+                    NtWaitForSingleObject(handle, 0, &zero) == STATUS_TIMEOUT,
+                );
+                let mut previous: i32 = 0;
+                NtReleaseSemaphore(handle, 2, &mut previous);
+                check(
+                    "after releasing two it can be taken",
+                    NtWaitForSingleObject(handle, 0, &zero) == STATUS_SUCCESS,
+                );
+                NtClose(handle);
+            }
+        }
+    }
+
+    // Waiting on several objects: "any" returns the index that was ready.
+    {
+        let mut first: usize = 0;
+        let mut second: usize = 0;
+        // SAFETY: the out parameters are locals.
+        unsafe {
+            NtCreateEvent(&mut first, EVENT_ALL_ACCESS, core::ptr::null_mut(), 1, 0);
+            NtCreateEvent(&mut second, EVENT_ALL_ACCESS, core::ptr::null_mut(), 1, 0);
+        }
+        if first != 0 && second != 0 {
+            let handles: [usize; 2] = [first, second];
+            let zero: i64 = 0;
+            // SAFETY: both handles are live.
+            unsafe {
+                // Neither is signalled: the wait times out.
+                check(
+                    "waiting on several with none ready times out",
+                    NtWaitForMultipleObjects(2, handles.as_ptr(), 0, 0, &zero) == STATUS_TIMEOUT,
+                );
+                // Signal the second one only.
+                NtSetEvent(second, core::ptr::null_mut());
+                let result = NtWaitForMultipleObjects(2, handles.as_ptr(), 0, 0, &zero);
+                check("waiting for any returns the one that was ready", result == 1);
+
+                // "Wait for all" needs both.
+                check(
+                    "waiting for all refuses while one is not ready",
+                    NtWaitForMultipleObjects(2, handles.as_ptr(), 1, 0, &zero) == STATUS_TIMEOUT,
+                );
+                NtResetEvent(second, core::ptr::null_mut());
+                NtSetEvent(first, core::ptr::null_mut());
+                NtSetEvent(second, core::ptr::null_mut());
+                check(
+                    "and succeeds when both are",
+                    NtWaitForMultipleObjects(2, handles.as_ptr(), 1, 0, &zero) == STATUS_SUCCESS,
+                );
+                NtClose(first);
+                NtClose(second);
+            }
+        }
+    }
+
+    // Yielding is allowed and does nothing when a program is alone.
+    // SAFETY: no arguments.
+    check("yielding succeeds", unsafe { NtYieldExecution() } == STATUS_SUCCESS);
 
     // SAFETY: single threaded, and the value is read once.
     let failures = unsafe { FAILURES };

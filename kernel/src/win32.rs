@@ -371,6 +371,35 @@ impl Host for KernelHost {
         crate::objects::wait(handle, SYNCHRONIZE, timeout_millis)
     }
 
+    fn create_mutant(&mut self, initial_owner: bool) -> Option<u32> {
+        crate::objects::create_mutant(initial_owner, MUTANT_ALL_ACCESS)
+    }
+
+    fn release_mutant(&mut self, handle: u32) -> Option<i32> {
+        crate::objects::release_mutant(handle)
+    }
+
+    fn create_semaphore(&mut self, initial: i32, limit: i32) -> Option<u32> {
+        crate::objects::create_semaphore(initial, limit, SEMAPHORE_ALL_ACCESS)
+    }
+
+    fn release_semaphore(&mut self, handle: u32, count: i32) -> Option<i32> {
+        crate::objects::release_semaphore(handle, SEMAPHORE_MODIFY_STATE, count)
+    }
+
+    fn wait_for_objects(
+        &mut self,
+        handles: &[u32],
+        wait_all: bool,
+        timeout_millis: u64,
+    ) -> Option<Option<usize>> {
+        crate::objects::wait_multiple(handles, wait_all, timeout_millis)
+    }
+
+    fn yield_thread(&mut self) {
+        crate::thread::yield_now();
+    }
+
     fn close_object(&mut self, handle: u32) -> Option<bool> {
         crate::objects::close(handle)
     }
@@ -459,6 +488,12 @@ pub fn init(command_line: String) {
 const EVENT_MODIFY_STATE: u32 = 0x0002_0000;
 /// The right to wait on an object.
 const SYNCHRONIZE: u32 = 0x0010_0000;
+/// Everything a mutant can be opened with.
+const MUTANT_ALL_ACCESS: u32 = 0x1F_0001;
+/// The right to release a semaphore.
+const SEMAPHORE_MODIFY_STATE: u32 = 0x0002_0000;
+/// Everything a semaphore can be opened with.
+const SEMAPHORE_ALL_ACCESS: u32 = 0x1F_0003;
 /// Everything an event can be opened with.
 const EVENT_ALL_ACCESS: u32 = 0x1F_0003;
 

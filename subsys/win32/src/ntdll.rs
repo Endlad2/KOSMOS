@@ -214,6 +214,134 @@ pub extern "win64" fn NtDuplicateObject(
     }
 }
 
+/// `NtCreateMutant`.
+#[no_mangle]
+pub extern "win64" fn NtCreateMutant(
+    handle: *mut HANDLE,
+    _access: u32,
+    _attributes: LPVOID,
+    initial_owner: BOOLEAN,
+) -> i32 {
+    if handle.is_null() {
+        return status_of("STATUS_INVALID_PARAMETER");
+    }
+    match with_host(|host| host.create_mutant(initial_owner != 0)) {
+        Some(value) => {
+            // SAFETY: the caller supplied an out parameter.
+            unsafe { *handle = value as usize as HANDLE };
+            STATUS_SUCCESS
+        }
+        None => status_of("STATUS_INSUFFICIENT_RESOURCES"),
+    }
+}
+
+/// `NtReleaseMutant`.
+///
+/// Returns the recursion count before the release, which is what a caller uses to
+/// know how many more times it must release.
+#[no_mangle]
+pub extern "win64" fn NtReleaseMutant(handle: HANDLE, previous: *mut i32) -> i32 {
+    let value = handle as usize as u32;
+    match with_host(|host| host.release_mutant(value)) {
+        Some(count) => {
+            if !previous.is_null() {
+                // SAFETY: the caller supplied an out parameter.
+                unsafe { *previous = count };
+            }
+            STATUS_SUCCESS
+        }
+        None => status_of("STATUS_INVALID_HANDLE"),
+    }
+}
+
+/// `NtCreateSemaphore`.
+#[no_mangle]
+pub extern "win64" fn NtCreateSemaphore(
+    handle: *mut HANDLE,
+    _access: u32,
+    _attributes: LPVOID,
+    initial: i32,
+    limit: i32,
+) -> i32 {
+    if handle.is_null() {
+        return status_of("STATUS_INVALID_PARAMETER");
+    }
+    match with_host(|host| host.create_semaphore(initial, limit)) {
+        Some(value) => {
+            // SAFETY: the caller supplied an out parameter.
+            unsafe { *handle = value as usize as HANDLE };
+            STATUS_SUCCESS
+        }
+        None => status_of("STATUS_INVALID_PARAMETER"),
+    }
+}
+
+/// `NtReleaseSemaphore`.
+#[no_mangle]
+pub extern "win64" fn NtReleaseSemaphore(handle: HANDLE, count: i32, previous: *mut i32) -> i32 {
+    let value = handle as usize as u32;
+    match with_host(|host| host.release_semaphore(value, count)) {
+        Some(before) => {
+            if !previous.is_null() {
+                // SAFETY: the caller supplied an out parameter.
+                unsafe { *previous = before };
+            }
+            STATUS_SUCCESS
+        }
+        None => status_of("STATUS_INVALID_HANDLE"),
+    }
+}
+
+/// `NtWaitForMultipleObjects`.
+///
+/// `wait_type` 0 means "any", 1 means "all".  The result is a status: success
+/// carries the index that satisfied the wait in the out parameter, as
+/// `STATUS_WAIT_0` plus the index.
+#[no_mangle]
+pub extern "win64" fn NtWaitForMultipleObjects(
+    count: u32,
+    handles: *const HANDLE,
+    wait_type: i32,
+    _alertable: BOOLEAN,
+    timeout: *const i64,
+) -> i32 {
+    if handles.is_null() || count == 0 || count > 64 {
+        return status_of("STATUS_INVALID_PARAMETER");
+    }
+
+    // SAFETY: the caller supplied `count` handles.
+    let list: &[HANDLE] = unsafe { core::slice::from_raw_parts(handles, count as usize) };
+    let values: alloc::vec::Vec<u32> = list.iter().map(|handle| *handle as usize as u32).collect();
+
+    let millis = if timeout.is_null() {
+        u64::MAX
+    } else {
+        // SAFETY: the caller supplied a 64 bit timeout.
+        let hundred_nanos = unsafe { *timeout };
+        if hundred_nanos > 0 {
+            return status_of("STATUS_NOT_IMPLEMENTED");
+        }
+        ((-hundred_nanos) / 10_000) as u64
+    };
+
+    let wait_all = wait_type == 1;
+    match with_host(|host| host.wait_for_objects(&values, wait_all, millis)) {
+        Some(Some(index)) => {
+            // `STATUS_WAIT_0` is zero and the results follow consecutively.
+            (0x0000_0000i32) + index as i32
+        }
+        Some(None) => status_of("STATUS_TIMEOUT"),
+        None => status_of("STATUS_INVALID_HANDLE"),
+    }
+}
+
+/// `NtYieldExecution`.
+#[no_mangle]
+pub extern "win64" fn NtYieldExecution() -> i32 {
+    with_host(|host| host.yield_thread());
+    STATUS_SUCCESS
+}
+
 // ---------------------------------------------------------------------------
 // Memory
 // ---------------------------------------------------------------------------

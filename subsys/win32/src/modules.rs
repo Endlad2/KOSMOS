@@ -85,6 +85,12 @@ static NTDLL: &[Export] = &[
     export!("NtResetEvent", crate::ntdll::NtResetEvent),
     export!("NtWaitForSingleObject", crate::ntdll::NtWaitForSingleObject),
     export!("NtDuplicateObject", crate::ntdll::NtDuplicateObject),
+    export!("NtCreateMutant", crate::ntdll::NtCreateMutant),
+    export!("NtReleaseMutant", crate::ntdll::NtReleaseMutant),
+    export!("NtCreateSemaphore", crate::ntdll::NtCreateSemaphore),
+    export!("NtReleaseSemaphore", crate::ntdll::NtReleaseSemaphore),
+    export!("NtWaitForMultipleObjects", crate::ntdll::NtWaitForMultipleObjects),
+    export!("NtYieldExecution", crate::ntdll::NtYieldExecution),
     export!("RtlGetLastWin32Error", crate::ntdll::RtlGetLastWin32Error),
     export!("DbgPrint", crate::ntdll::DbgPrint),
     // Memory.

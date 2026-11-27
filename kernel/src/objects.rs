@@ -44,7 +44,7 @@ pub enum Body {
     /// An event: a dispatcher and nothing else.
     Event(DispatcherHeader),
     /// A mutant with its current owner.
-    Mutant { dispatcher: DispatcherHeader, owner: u64 },
+    Mutant { dispatcher: DispatcherHeader, owner: u64, recursion: i32 },
     /// A semaphore with its current count and limit.
     Semaphore { dispatcher: DispatcherHeader, count: i32, limit: i32 },
     /// A process that has exited, with its exit code.
@@ -105,6 +105,28 @@ fn type_of(kind: Kind) -> &'static ObjectType {
         Kind::Process => &PROCESS_TYPE,
     }
 }
+
+/// The right to modify a mutant.
+const MUTANT_MODIFY_STATE: u32 = 0x0000_0001;
+
+/// Who the calling thread is, for object bookkeeping.
+///
+/// A thread id, or a stand-in when no thread is running - which happens before
+/// the scheduler starts, and in the boot self test.  Zero cannot be used because
+/// zero is what a mutant records for "nobody owns it".
+fn identity() -> u64 {
+    crate::thread::current().unwrap_or(UNOWNED_THREAD)
+}
+
+/// The owner recorded when no thread owns a mutant.
+///
+/// A mutant records its owner as a thread id, and zero means "free".  A caller
+/// that runs before the scheduler has a current thread therefore cannot use zero
+/// as its identity, so this stands in for it.  Nothing schedules a thread with
+/// this id, so the two cannot collide.
+const UNOWNED_THREAD: u64 = u64::MAX;
+/// The right to wait on an object.
+const SYNCHRONIZE: u32 = 0x0010_0000;
 
 /// The handle table.
 fn handles() -> &'static mut HandleTable {
@@ -193,7 +215,11 @@ pub fn create_mutant(initial_owner: bool, access: u32) -> Option<u32> {
     }
     let header = create(
         Kind::Mutant,
-        Body::Mutant { dispatcher, owner: if initial_owner { 1 } else { 0 } },
+        Body::Mutant {
+            dispatcher,
+            owner: if initial_owner { 1 } else { 0 },
+            recursion: if initial_owner { 1 } else { 0 },
+        },
     );
     // SAFETY: the header is live.
     let handle = unsafe { handles().open(header, access) };
@@ -320,15 +346,58 @@ pub fn wait(handle: u32, access: u32, timeout_millis: u64) -> Option<bool> {
             Some(crate::arch::ticks() + millis_to_ticks(timeout_millis))
         };
 
+        let owner = identity();
         loop {
             {
-                let dispatcher = body_of(header).dispatcher();
-                if dispatcher.is_signalled() {
-                    // Consume an auto-reset signal, which is what makes an
-                    // event a one-shot wake-up.
-                    if dispatcher.is_auto_reset() {
-                        dispatcher.reset();
+                let body = body_of(header);
+                // A mutant is special: taking it means taking ownership, not
+                // just consuming a signal.  A thread that already owns it waits
+                // again and the recursion count goes up.
+                let taken = match body {
+                    Body::Mutant { dispatcher, owner: current, recursion } => {
+                        // Zero means "nobody owns it", so a thread that is
+                        // itself identified by zero would look like an owner it
+                        // is not - and taking the lock would silently do
+                        // nothing.  The ownership test has to exclude it.
+                        if *current != 0 && *current == owner {
+                            *recursion += 1;
+                            true
+                        } else if dispatcher.is_signalled() {
+                            *current = owner;
+                            *recursion = 1;
+                            dispatcher.reset();
+                            true
+                        } else {
+                            false
+                        }
                     }
+                    Body::Semaphore { dispatcher, count, .. } => {
+                        // Taking a semaphore is counting down, not just
+                        // consuming a signal: the count is what the object is
+                        // for, and it is what makes the next take fail.
+                        if dispatcher.is_signalled() && *count > 0 {
+                            *count -= 1;
+                            if *count == 0 {
+                                dispatcher.reset();
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    other => {
+                        let dispatcher = other.dispatcher();
+                        if dispatcher.is_signalled() {
+                            if dispatcher.is_auto_reset() {
+                                dispatcher.reset();
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                };
+                if taken {
                     return Some(true);
                 }
             }
@@ -342,6 +411,141 @@ pub fn wait(handle: u32, access: u32, timeout_millis: u64) -> Option<bool> {
             crate::arch::cpu::halt();
         }
     }
+}
+
+/// Give up a mutant.
+///
+/// A mutant is signalled while nobody owns it.  Waiting on it takes ownership; a
+/// thread that already owns it waits again and the recursion count goes up, which
+/// is what lets a lock be taken twice by the same thread.  Releasing gives back
+/// one level, and the mutant becomes signalled again when the count reaches zero.
+///
+/// Returns the recursion count *before* the release, which is what the caller
+/// gets back as the previous count.
+pub fn release_mutant(handle: u32) -> Option<i32> {
+    // The same identity the wait path records, or the owner would never match
+    // the thread that took the lock.
+    let owner = identity();
+    // SAFETY: the table validates the handle before handing back a pointer.
+    unsafe {
+        let header = handles().lookup(kosmos_ob::HandleValue::from_u32(handle), MUTANT_MODIFY_STATE);
+        if header.is_null() || !is_known(header) {
+            return None;
+        }
+        let body = body_of(header);
+        match body {
+            Body::Mutant { dispatcher, owner: current, recursion } => {
+                // Only the owner may release.  A mutant released by a thread
+                // that does not hold it would let two threads believe they own
+                // the lock at once, which is the whole failure a mutex exists to
+                // prevent.
+                if *current != owner {
+                    return None;
+                }
+                let previous = *recursion;
+                *recursion -= 1;
+                if *recursion <= 0 {
+                    // The last level: give up ownership, and the mutant becomes
+                    // signalled for whoever is waiting.
+                    *recursion = 0;
+                    *current = 0;
+                    dispatcher.signal();
+                }
+                Some(previous)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Wait on several objects at once.
+///
+/// `wait_all` false returns as soon as any one is signalled, and the answer is
+/// which one.  `wait_all` true returns only when every one is.
+///
+/// The outer `Option` is "were the handles valid"; the inner is "did the wait
+/// succeed, and at which index".
+pub fn wait_multiple(handles: &[u32], wait_all: bool, timeout_millis: u64) -> Option<Option<usize>> {
+    if handles.is_empty() || handles.len() > 64 {
+        return None;
+    }
+
+    let deadline = if timeout_millis == FOREVER {
+        None
+    } else if timeout_millis == 0 {
+        Some(crate::arch::ticks())
+    } else {
+        Some(crate::arch::ticks() + millis_to_ticks(timeout_millis))
+    };
+
+    loop {
+        let mut all_signalled = true;
+        let mut first = None;
+
+        for (index, handle) in handles.iter().enumerate() {
+            // SAFETY: the table validates each handle.
+            let header = unsafe {
+                handles_lookup(*handle, SYNCHRONIZE)
+            };
+            if header.is_null() || unsafe { !is_known(header) } {
+                return None;
+            }
+            // SAFETY: the header is live and known.
+            let signalled = unsafe { body_of(header).dispatcher().is_signalled() };
+
+            if signalled {
+                if first.is_none() {
+                    first = Some(index);
+                }
+            } else {
+                all_signalled = false;
+            }
+        }
+
+        if wait_all {
+            if all_signalled {
+                // Consume every auto-reset signal, which is what waiting for all
+                // of them means.
+                for handle in handles {
+                    // SAFETY: validated above.
+                    unsafe {
+                        let header = handles_lookup(*handle, SYNCHRONIZE);
+                        let dispatcher = body_of(header).dispatcher();
+                        if dispatcher.is_auto_reset() {
+                            dispatcher.reset();
+                        }
+                    }
+                }
+                return Some(Some(0));
+            }
+        } else if let Some(index) = first {
+            // Consume the one that satisfied the wait.
+            // SAFETY: validated above.
+            unsafe {
+                let header = handles_lookup(handles[index], SYNCHRONIZE);
+                let dispatcher = body_of(header).dispatcher();
+                if dispatcher.is_auto_reset() {
+                    dispatcher.reset();
+                }
+            }
+            return Some(Some(index));
+        }
+
+        if let Some(deadline) = deadline {
+            if crate::arch::ticks() >= deadline {
+                return Some(None);
+            }
+        }
+        crate::arch::cpu::halt();
+    }
+}
+
+/// Look up a handle with the given access.
+///
+/// # Safety
+/// The caller must not hold the returned pointer past the handle's lifetime.
+unsafe fn handles_lookup(handle: u32, access: u32) -> *mut ObjectHeader {
+    handles().lookup(kosmos_ob::HandleValue::from_u32(handle), access)
 }
 
 /// Close a handle.
