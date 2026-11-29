@@ -16,6 +16,10 @@ __pycache__/
 # every command, thousands of lines - and belongs on the machine that ran it.
 /AGENT-run.log
 
+# Scratch space for tools written to check one thing once - a PE header dump, a
+# conversion, a probe.  Kept on disk while it is useful, never committed.
+/.tools-test/
+
 # Editor and OS noise.
 *.swp
 *~

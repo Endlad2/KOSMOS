@@ -32,6 +32,7 @@ Prints the guest's console output to stdout, so a caller can assert on it.
 import argparse
 import os
 import socket
+import shutil
 import subprocess
 import sys
 import time
@@ -43,9 +44,37 @@ import time
 # belonging to one crate.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOLS = os.path.join(os.path.dirname(ROOT), ".tools")
-QEMU = os.path.join(TOOLS, "sysroot", "usr", "bin", "qemu-system-x86_64")
-QEMU_DATA = os.path.join(TOOLS, "sysroot", "usr", "share", "qemu")
-OVMF = os.path.join(TOOLS, "sysroot", "usr", "share", "OVMF", "OVMF_CODE_4M.fd")
+
+
+def first_existing(*candidates):
+    """The first path that exists, or the last one, so a missing tool is named.
+
+    The vendored copies under `.tools` are a development convenience: the build
+    image has QEMU and OVMF from its package manager, and a build that only
+    looked in `.tools` would fail inside the container with a path that names a
+    directory nobody has.  Looking in both places, in that order, means the same
+    script works on a machine with the vendored copy and in the image without it.
+    """
+    for candidate in candidates:
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return candidates[-1]
+
+
+QEMU = first_existing(
+    os.path.join(TOOLS, "sysroot", "usr", "bin", "qemu-system-x86_64"),
+    shutil.which("qemu-system-x86_64") or "",
+)
+QEMU_DATA = first_existing(
+    os.path.join(TOOLS, "sysroot", "usr", "share", "qemu"),
+    "/usr/share/qemu",
+)
+OVMF = first_existing(
+    os.path.join(TOOLS, "sysroot", "usr", "share", "OVMF", "OVMF_CODE_4M.fd"),
+    "/usr/share/OVMF/OVMF_CODE_4M.fd",
+    "/usr/share/ovmf/OVMF.fd",
+    "/usr/share/qemu/OVMF.fd",
+)
 
 # Characters that need a modifier, or that QEMU does not name after themselves.
 # A character that is not listed here and is not a letter or digit is a bug in
@@ -108,10 +137,15 @@ class Session:
             os.unlink(monitor_path)
 
         env = os.environ.copy()
-        env["LD_LIBRARY_PATH"] = os.path.join(TOOLS, "sysroot", "usr", "lib", "x86_64-linux-gnu")
-        env["QEMU_MODULE_DIR"] = os.path.join(
-            TOOLS, "sysroot", "usr", "lib", "x86_64-linux-gnu", "qemu"
-        )
+        # Only when there is a vendored QEMU to point at.  Setting this to a
+        # directory that does not exist is harmless but confusing, and inside the
+        # build image the system libraries are the right ones.
+        vendored_libs = os.path.join(TOOLS, "sysroot", "usr", "lib", "x86_64-linux-gnu")
+        if os.path.isdir(vendored_libs):
+            env["LD_LIBRARY_PATH"] = vendored_libs
+        vendored_modules = os.path.join(vendored_libs, "qemu")
+        if os.path.isdir(vendored_modules):
+            env["QEMU_MODULE_DIR"] = vendored_modules
 
         command = [
             QEMU,
