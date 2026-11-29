@@ -103,6 +103,14 @@ NUM_CTX = int(os.environ.get("KOSMOS_AGENT_NUM_CTX", "16384"))
 #: convince the agent that the task needs a person.
 MAX_ATTEMPTS = 3
 
+#: How many model calls one task may take.
+#:
+#: Separate from `MAX_ATTEMPTS`, and much larger, because reading is not failing:
+#: a model that wants to see four files before writing one is being careful, not
+#: going round in circles.  Conflating the two made the first real run give up
+#: after five reads with the task untouched.
+MAX_STEPS = 24
+
 #: The files the agent must never modify.  The plan, the notes and the agent
 #: itself: an agent that can rewrite its own instructions is an agent that will.
 PROTECTED = {
@@ -112,6 +120,14 @@ PROTECTED = {
     "AGENT-STATE.json",
     "Dockerfile",
 }
+
+#: The contents of every file written in this session, so a failed build can put
+#: them back.  Keyed by path; a `None` value means the file did not exist before.
+BACKUPS: dict[str, str | None] = {}
+
+#: Files the model has read this session.  A file it has not read is a file it
+#: cannot write, because writing it would mean guessing at everything else in it.
+READ: set[str] = set()
 
 #: Files larger than this are not sent to the model.  A small model cannot read a
 #: thousand line file usefully, and the attempt costs the whole context.
@@ -125,6 +141,10 @@ LOGS = ROOT / "AGENT-logs.md"
 STATE = ROOT / "AGENT-STATE.json"
 PLAN = ROOT / "AGENT-PLAN.md"
 RUN_LOG = ROOT / "AGENT-run.log"
+
+#: Set by `--dry-run`.  Read by `save_state`, so that a dry run changes nothing
+#: on disk at all.
+DRY_RUN = False
 
 #: The goal.  Supermium opening a web page is the last thing checked, not the
 #: first thing worked on: it cannot work until the system under it does.
@@ -188,6 +208,10 @@ class Task:
     #: What the agent must be able to show when it is done.  A task without a
     #: check is a task that can never be finished.
     done_when: str
+    #: An optional command that proves this task in particular, run through the
+    #: build tool.  Without one, the whole boot suite is the check - which proves
+    #: the tree still works but says nothing about whether the task was done.
+    check: str = ""
     status: str = "pending"
     attempts: int = 0
     last_error: str = ""
@@ -252,6 +276,8 @@ def parse_plan() -> list[Task]:
             key, value = field_match.group(1).strip().lower(), field_match.group(2).strip()
             if key == "done when":
                 current.done_when = value
+            elif key == "check":
+                current.check = value
             elif key == "files":
                 current.detail += f"\nFiles: {value}"
             elif key == "why":
@@ -284,6 +310,10 @@ def load_state(tasks: list[Task]) -> None:
 
 def save_state(tasks: list[Task], extra: dict | None = None) -> None:
     """Write progress down.  Cheap, and the only thing that survives a restart."""
+    if DRY_RUN:
+        # A dry run that changed the state file would be a dry run that had
+        # effects, which is the one thing it must not have.
+        return
     data = {
         "updated": now(),
         "goal": GOAL,
@@ -401,7 +431,15 @@ def read_file(relative: str) -> str | None:
 
 
 def write_file(relative: str, content: str) -> bool:
-    """Write a file, refusing to touch the protected ones."""
+    """Write a file, refusing to touch the protected ones.
+
+    The old contents are kept in `BACKUPS` so that a change can be undone.  That
+    is not a nicety: the first real run of this agent replaced a fifteen hundred
+    line build script with a five line note about it, because the model answered
+    in the wrong language and nothing checked.  A model that can delete working
+    code faster than it can write new code is not an agent, it is a hazard - so
+    every write is reversible and every failed build reverts.
+    """
     if relative in PROTECTED:
         note(f"refusing to modify {relative}: it is protected", kind="error")
         return False
@@ -410,6 +448,27 @@ def write_file(relative: str, content: str) -> bool:
         path.resolve().relative_to(ROOT.resolve())
     except (ValueError, OSError):
         return False
+
+    # Keep what was there.
+    previous = None
+    if path.is_file():
+        try:
+            previous = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            previous = None
+    BACKUPS[relative] = previous
+
+    # A write that shrinks a long file to almost nothing is a deletion, whatever
+    # it is called.  Refuse it: a real change that shortens a file that much is
+    # rare enough to be worth a person looking at.
+    if previous is not None and len(previous) > 2000 and len(content) < len(previous) // 5:
+        note(
+            f"refusing to replace {relative}: {len(previous)} bytes down to {len(content)}",
+            kind="warn",
+        )
+        BACKUPS.pop(relative, None)
+        return False
+
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
@@ -417,6 +476,24 @@ def write_file(relative: str, content: str) -> bool:
     except OSError as exc:
         note(f"cannot write {relative}: {exc}", kind="error")
         return False
+
+
+def revert_file(relative: str) -> None:
+    """Put a file back the way it was before the last write."""
+    if relative not in BACKUPS:
+        return
+    previous = BACKUPS.pop(relative)
+    path = ROOT / relative
+    try:
+        if previous is None:
+            # The file did not exist; the write created it, so remove it.
+            if path.is_file():
+                path.unlink()
+        else:
+            path.write_text(previous, encoding="utf-8")
+        note(f"reverted {relative}")
+    except OSError as exc:
+        note(f"cannot revert {relative}: {exc}", kind="error")
 
 
 def find_files(needle: str, limit: int = 40) -> list[str]:
@@ -450,40 +527,21 @@ class RunResult:
     code: int
 
 
-def docker_build_command(args: list[str]) -> list[str]:
-    """The command that runs the build inside the image.
-
-    The source is mounted, not copied: the image is a toolchain and the tree is
-    whatever the agent just edited.  The invoking user's ids are passed through so
-    that files the build writes are owned by them - a build that leaves root-owned
-    files behind breaks the next one.
-    """
-    command = [
-        "docker", "run", "--rm",
-        # QEMU needs more than the default shared memory to boot a desktop.
-        "--shm-size=512m",
-        "-v", f"{ROOT}:/src",
-        # The cargo registry and build artefacts, outside the tree: hundreds of
-        # megabytes that must survive between runs and must never be committed.
-        "-v", f"{ROOT.parent / '.agent-cache'}:/cache",
-        "-w", "/src",
-        "-e", "CARGO_HOME=/cache/cargo",
-        "-e", "RUSTUP_HOME=/opt/rustup",
-        "-e", "CARGO_TARGET_DIR=/cache/target",
-        "-e", "HOME=/tmp",
-        "-u", f"{os.getuid()}:{os.getgid()}",
-        IMAGE,
-        "python3", "kosmos_build.py", *args,
-    ]
-    return command
-
-
 def run_build(args: list[str], *, timeout: int = BUILD_TIMEOUT) -> RunResult:
-    """Run a build command in the container."""
-    if shutil.which("docker") is None:
-        return RunResult(False, "docker is not installed", 127)
+    """Run `kosmos_build.py` and report what it said.
 
-    command = docker_build_command(args)
+    Deliberately *not* a copy of the container invocation.  The build tool already
+    knows how to enter the image - which paths to mount, which user to run as,
+    which environment the toolchain needs - and duplicating that here would mean
+    two places to keep in step.  The first version of this function did duplicate
+    it, forgot one environment variable, and every build failed in zero seconds
+    with "docker is not installed" from inside the container.
+    """
+    script = ROOT / "kosmos_build.py"
+    if not script.is_file():
+        return RunResult(False, f"there is no build tool at {script}", 127)
+
+    command = [sys.executable, str(script), *args]
     started = time.time()
     try:
         result = subprocess.run(
@@ -496,11 +554,24 @@ def run_build(args: list[str], *, timeout: int = BUILD_TIMEOUT) -> RunResult:
     except subprocess.TimeoutExpired:
         return RunResult(False, f"the build did not finish within {timeout} seconds", 124)
     except OSError as exc:
-        return RunResult(False, f"cannot run docker: {exc}", 127)
+        return RunResult(False, f"cannot run the build tool: {exc}", 127)
 
     output = (result.stdout or "") + (result.stderr or "")
     note(f"`kosmos_build.py {' '.join(args)}` took {int(time.time() - started)}s, code {result.returncode}")
     return RunResult(result.returncode == 0, output, result.returncode)
+
+
+def verify(task: Task) -> RunResult:
+    """The check that decides whether a task was done.
+
+    A task may name its own command; without one the whole boot suite runs.  The
+    difference matters: a model that says "done" without touching anything gets
+    the benefit of the doubt from a suite that was already passing, so a task with
+    its own check cannot be claimed into existence.
+    """
+    if task.check:
+        return run_build(task.check.split())
+    return build_and_test()
 
 
 def build_and_test() -> RunResult:
@@ -537,8 +608,8 @@ The rules of the project, which you must follow:
 
 You answer with a single action, in exactly this format and nothing else:
 
-FILE: path/to/file.rs
-```rust
+FILE: path/to/file
+```
 <the complete new contents of the file>
 ```
 
@@ -610,6 +681,38 @@ class Action:
     body: str = ""
 
 
+def parse_actions(answer: str) -> list[Action]:
+    """Every action in one answer, in the order they appear.
+
+    A model asked for one action often gives several - three reads before a
+    write - and taking only the first throws away work it has already done.
+    Reads are cheap and safe, so they are all honoured; a file write is not, so
+    only the first one is taken and the rest are left for the next step, where
+    they can be checked against what the build said.
+    """
+    actions: list[Action] = []
+    for match in ACTION.finditer(answer):
+        kind = match.group(1)
+        target = match.group(2).strip().strip("`'\" ")
+
+        if kind == "DONE":
+            actions.append(Action("DONE", target or answer[:200]))
+            continue
+        if kind == "READ":
+            if target:
+                actions.append(Action("READ", target))
+            continue
+
+        # A FILE action owns everything after its header, so there can only be
+        # one per answer.
+        tail = answer[match.end():]
+        fence = FENCE.search(tail)
+        if fence and target:
+            actions.append(Action("FILE", target, fence.group(1)))
+            break
+    return actions
+
+
 def parse_action(answer: str) -> Action | None:
     """Read the model's answer.
 
@@ -657,6 +760,8 @@ def do_task(task: Task, tasks: list[Task], *, dry_run: bool = False) -> bool:
     is marked blocked and the agent moves on.
     """
     task.status = "working"
+    BACKUPS.clear()
+    READ.clear()
     save_state(tasks)
     note(f"starting task {task.id}: {task.title}")
 
@@ -666,7 +771,10 @@ def do_task(task: Task, tasks: list[Task], *, dry_run: bool = False) -> bool:
         {"role": "user", "content": task_prompt(task, tasks, observations)},
     ]
 
-    for step in range(MAX_ATTEMPTS + 2):
+    wrote_anything = False
+    steps = 0
+    while steps < MAX_STEPS:
+        steps += 1
         try:
             answer = ask(messages)
         except ModelError as exc:
@@ -677,27 +785,40 @@ def do_task(task: Task, tasks: list[Task], *, dry_run: bool = False) -> bool:
             save_state(tasks)
             return False
 
-        action = parse_action(answer)
-        if action is None:
-            observations.append("You did not answer in the required format. Answer with exactly one action.")
-            messages.append({"role": "assistant", "content": answer[:500]})
+        actions = parse_actions(answer)
+        if not actions:
+            observations.append("You did not answer in the required format.")
+            messages.append({"role": "assistant", "content": answer[:400]})
             messages.append({
                 "role": "user",
                 "content": "That was not in the format. Answer with FILE:, READ: or DONE: and nothing else.",
             })
             continue
 
-        if action.kind == "READ":
-            content = read_file(action.target)
-            if content is None:
-                observations.append(f"`{action.target}` does not exist. Use a path from the project listing.")
-                messages.append({"role": "assistant", "content": answer[:500]})
-                messages.append({"role": "user", "content": f"There is no file `{action.target}`. Try another path."})
+        # Reads first: they cost nothing and they make the next write better.
+        read_something = False
+        for action in actions:
+            if action.kind != "READ":
                 continue
-            observations.append(f"Contents of `{action.target}`:\n```\n{content[:6000]}\n```")
-            messages.append({"role": "assistant", "content": answer[:500]})
-            messages.append({"role": "user", "content": f"```\n{content[:6000]}\n```"})
+            content = read_file(action.target)
+            read_something = True
+            if content is None:
+                observations.append(f"`{action.target}` does not exist.")
+                messages.append({"role": "user", "content": f"There is no file `{action.target}`."})
+            else:
+                READ.add(action.target)
+                observations.append(f"Read `{action.target}` ({len(content)} bytes).")
+                messages.append({"role": "user", "content": f"Contents of `{action.target}`:\n```\n{content[:6000]}\n```"})
+
+        if read_something:
+            messages.append({"role": "assistant", "content": answer[:400]})
+            messages.append({
+                "role": "user",
+                "content": "Now write the file, or say DONE if the task is already complete.",
+            })
             continue
+
+        action = actions[0]
 
         if action.kind == "DONE":
             # A claim of completion is not completion.  Build and test it.
@@ -708,8 +829,13 @@ def do_task(task: Task, tasks: list[Task], *, dry_run: bool = False) -> bool:
                 save_state(tasks)
                 return True
 
-            result = build_and_test()
+            result = verify(task)
             if result.ok:
+                if not wrote_anything:
+                    # Nothing changed, and the check passed.  Either the task was
+                    # already done or the model is claiming work it did not do.
+                    # Both are worth saying out loud rather than hiding.
+                    note(f"task {task.id} was already satisfied; no change was needed")
                 note(f"task {task.id} done: {action.target[:160]}")
                 task.status = "done"
                 task.attempts += 1
@@ -721,8 +847,8 @@ def do_task(task: Task, tasks: list[Task], *, dry_run: bool = False) -> bool:
             task.attempts += 1
             error = result.output[-LOG_TAIL:]
             task.last_error = error
-            observations.append(f"The build or the tests failed:\n```\n{error}\n```")
-            messages.append({"role": "assistant", "content": answer[:500]})
+            observations.append("The check failed.")
+            messages.append({"role": "assistant", "content": answer[:400]})
             messages.append({
                 "role": "user",
                 "content": (
@@ -736,62 +862,83 @@ def do_task(task: Task, tasks: list[Task], *, dry_run: bool = False) -> bool:
                 break
             continue
 
-        if action.kind == "FILE":
-            if action.target in PROTECTED:
-                observations.append(f"`{action.target}` is protected and cannot be changed.")
-                messages.append({"role": "assistant", "content": answer[:500]})
-                messages.append({"role": "user", "content": "That file is protected. Choose another."})
-                continue
-
-            if dry_run:
-                note(f"task {task.id}: dry run, would write {action.target} ({len(action.body)} bytes)")
-                observations.append(f"Wrote `{action.target}`.")
-                messages.append({"role": "assistant", "content": answer[:500]})
-                messages.append({"role": "user", "content": "Written. Continue, or say DONE."})
-                continue
-
-            if not write_file(action.target, action.body):
-                observations.append(f"Could not write `{action.target}`.")
-                messages.append({"role": "assistant", "content": answer[:500]})
-                messages.append({"role": "user", "content": "That file could not be written. Try another."})
-                continue
-
-            note(f"task {task.id}: wrote {action.target} ({len(action.body)} bytes)")
-            observations.append(f"Wrote `{action.target}`.")
-
-            # Build after every write: a change that does not compile is worth
-            # knowing about before another one is layered on top.
-            result = build_and_test()
-            if result.ok:
-                messages.append({"role": "assistant", "content": answer[:500]})
-                messages.append({
-                    "role": "user",
-                    "content": "That compiled and the tests pass. Continue, or say DONE if the task is complete.",
-                })
-            else:
-                error = result.output[-LOG_TAIL:]
-                task.last_error = error
-                observations.append(f"The build failed after that:\n```\n{error}\n```")
-                messages.append({"role": "assistant", "content": answer[:500]})
-                messages.append({
-                    "role": "user",
-                    "content": (
-                        "That did not compile. The machine said:\n\n"
-                        f"```\n{error}\n```\n\n"
-                        "Fix it. Answer with FILE: and the complete corrected file."
-                    ),
-                })
-                task.attempts += 1
-                if task.attempts >= MAX_ATTEMPTS:
-                    break
+        # A file write.
+        exists = (ROOT / action.target).is_file()
+        if exists and action.target not in READ:
+            observations.append(f"`{action.target}` exists and has not been read.")
+            messages.append({"role": "assistant", "content": answer[:400]})
+            messages.append({
+                "role": "user",
+                "content": (
+                    f"`{action.target}` already exists and you have not read it.  "
+                    "Reading it first is not optional: a FILE action replaces the "
+                    f"whole file, so writing it without reading it deletes everything "
+                    f"you did not reproduce.  Answer with READ: {action.target}"
+                ),
+            })
             continue
+
+        if action.target in PROTECTED:
+            observations.append(f"`{action.target}` is protected.")
+            messages.append({"role": "assistant", "content": answer[:400]})
+            messages.append({"role": "user", "content": "That file is protected. Choose another."})
+            continue
+
+        if dry_run:
+            note(f"task {task.id}: dry run, would write {action.target} ({len(action.body)} bytes)")
+            observations.append(f"Would write `{action.target}`.")
+            messages.append({"role": "assistant", "content": answer[:400]})
+            messages.append({"role": "user", "content": "Written. Continue, or say DONE."})
+            continue
+
+        if not write_file(action.target, action.body):
+            observations.append(f"Could not write `{action.target}`.")
+            messages.append({"role": "assistant", "content": answer[:400]})
+            messages.append({"role": "user", "content": "That file could not be written. Try another."})
+            continue
+
+        wrote_anything = True
+        note(f"task {task.id}: wrote {action.target} ({len(action.body)} bytes)")
+        observations.append(f"Wrote `{action.target}`.")
+
+        # Build after every write: a change that does not compile is worth
+        # knowing about before another one is layered on top of it.
+        result = build_and_test()
+        messages.append({"role": "assistant", "content": answer[:400]})
+        if result.ok:
+            messages.append({
+                "role": "user",
+                "content": "That compiled and the tests pass. Continue, or say DONE if the task is complete.",
+            })
+        else:
+            error = result.output[-LOG_TAIL:]
+            task.last_error = error
+            # Put the file back.  A change that broke the build is not a change
+            # to build on: leaving it in place means the next attempt starts from
+            # a tree that is worse than the one before it, and a model that keeps
+            # trying will keep making it worse.
+            revert_file(action.target)
+            READ.discard(action.target)
+            observations.append("The build failed after that; the change was reverted.")
+            messages.append({
+                "role": "user",
+                "content": (
+                    "That did not compile, so the change was undone. The machine said:\n\n"
+                    f"```\n{error}\n```\n\n"
+                    "Think about what went wrong before writing again. Answer with "
+                    "READ: to look at the file, or FILE: with a complete corrected file."
+                ),
+            })
+            task.attempts += 1
+            if task.attempts >= MAX_ATTEMPTS:
+                break
 
     # Out of attempts.
     task.status = "blocked"
     save_state(tasks)
     note(
-        f"task {task.id} is blocked after {task.attempts} attempts; moving on. "
-        f"Last error: {task.last_error[:200]}",
+        f"task {task.id} is blocked after {steps} steps and {task.attempts} failed builds; "
+        f"moving on. Last error: {task.last_error[:200] or '(none)'}",
         kind="warn",
     )
     return False
@@ -893,6 +1040,9 @@ def main(argv: list[str]) -> int:
         help="wait between tasks (default: 5)",
     )
     args = parser.parse_args(argv)
+
+    global DRY_RUN
+    DRY_RUN = args.dry_run
 
     try:
         return run(args)

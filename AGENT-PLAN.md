@@ -10,11 +10,17 @@ passes and the boot test proves the behaviour - not when the model says so.
 
 ## How to read a task
 
-Each task is a heading with a number, then three lines:
+Each task is a heading with a number, then three or four lines:
 
 - **Why**: what breaks without it, and what needs it afterwards.
 - **Files**: where the work goes.  A hint, not a limit.
-- **Done when**: the check.  A task without one cannot be finished.
+- **Done when**: what has to be true, in words.
+- **Check**: optionally, the command that proves it, run through
+  `kosmos_build.py`.  Without one, the agent falls back to the whole boot suite -
+  which proves the tree still works but says nothing about whether *this* task
+  was done.  A task that gains a test should gain a `Check:` line in the same
+  change, so that the next run can tell the difference between "it was done" and
+  "it was claimed".
 
 Tasks are ordered by dependency.  A task that turns out to be impossible because
 something underneath is missing means the thing underneath is the task: write it,
@@ -45,6 +51,7 @@ of the whole thing rather than a target on its own.
 - Why: every task after this one is verified by building.  If the build only works on one machine, the agent cannot work anywhere.
 - Files: `Dockerfile`, `.github/workflows/docker.yml`, `kosmos_build.py`
 - Done when: `./kosmos_build.py build bios` succeeds inside the image, on a machine with no Rust installed.
+- Check: test all
 
 ### 2. The DLL loader is complete
 

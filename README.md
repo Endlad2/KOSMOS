@@ -164,7 +164,7 @@ there are overlapping windows being dragged.
 ## Building
 
 ```sh
-./kosmos_build.py doctor        # check the toolchain
+./kosmos_build.py doctor        # check that docker can run the build image
 ./kosmos_build.py build bios    # -> build/kosmos-bios.img
 ./kosmos_build.py build uefi    # -> build/kosmos-uefi.img
 ./kosmos_build.py run bios      # boot it in QEMU
@@ -172,31 +172,58 @@ there are overlapping windows being dragged.
 ./kosmos_build.py test all      # boot both, drive a session, check the output
 ```
 
-Requirements: a Rust toolchain with the `x86_64-unknown-none`,
-`x86_64-unknown-uefi` and `x86_64-pc-windows-gnu` targets, `fasm`, `objcopy`,
-`mkfs.vfat`, `mtools`, QEMU, the OVMF firmware and the mingw linker.  `doctor`
-tells you what is missing.
+The arguments are the ones they always were.  What changed is where they run.
+
+### Everything builds in a container
+
+A build image is the answer to "it works on my machine".  `Dockerfile` describes
+a slim Debian with everything KOSMOS needs - Rust and its three targets, `fasm`,
+`objcopy`, `mkfs.vfat`, `mtools`, mingw, QEMU and OVMF - and `kosmos_build.py`
+runs itself inside it:
+
+```
+$ ./kosmos_build.py build bios
+  image: ghcr.io/endlad2/kosmos-builder:latest (pulled)
+==> Kernel
+  ...
+built: /src/build/kosmos-bios.img
+```
+
+Three things about how that works are deliberate:
+
+* **The image is pulled first.**  A stale local image builds a different tree
+  than CI does, and the difference is invisible until something fails for no
+  reason.  A pull that fails is not fatal - an offline machine can still build
+  with the copy it has - but it says so.
+
+* **The source is mounted, not copied.**  The image is a toolchain.  A toolchain
+  that contains a snapshot of the code it builds is a toolchain that lies about
+  what it built.
+
+* **The user and group ids are passed through**, so files the build writes belong
+  to the person who asked for them.  A build that leaves root-owned files in the
+  tree breaks the next one.
+
+`doctor` and `clean` stay outside the container: one is how you find out whether
+your machine can run one, and the other only deletes files.
+
+The image is published by [`.github/workflows/docker.yml`](.github/workflows/docker.yml)
+on a change to the `Dockerfile` and once a week, because a pinned base image and
+moving Debian packages rot quietly.  To build it yourself:
+
+```sh
+docker build -t kosmos-builder:latest .
+```
 
 ### The toolchain directory
 
-KOSMOS is developed on a machine with no root, so its prerequisites live in
-`.tools/`, next to the source tree rather than installed system wide.  That
-directory is *not* in the repository: it is a build prerequisite, like a
-compiler, and tracking it would put a gigabyte of downloaded binaries and a
-third-party library's source into a clean room project.
-
-`kosmos_build.py` looks there first and falls back to `PATH`, so a normal
-development machine with the packages installed needs nothing special:
-
-```
-KOSMOS/
-  .tools/            not tracked
-    cargo/           CARGO_HOME
-    rustup/          RUSTUP_HOME
-    fasm/fasm
-    sysroot/         QEMU, OVMF, mingw binutils, mtools
-  KOSMOS/            the source tree - this is what the repository contains
-```
+Before there was an image, KOSMOS was developed on a machine with no root, and
+its prerequisites lived in `.tools/` beside the source tree.  That directory is
+still honoured - `kosmos_build.py` and `tools/qemu_session.py` look there first
+and fall back to `PATH` - so a machine with the packages installed needs nothing
+special.  It is not tracked: it is a build prerequisite, like a compiler, and
+tracking it would put a gigabyte of downloaded binaries into a clean room
+project.
 
 ### Verifying
 
@@ -266,6 +293,47 @@ no C runtime and no borrowed source.  It implements `CD`, `CLS`, `COPY`, `DATE`,
 redirection, `%NAME%` and `%1` expansion, and a batch interpreter with `GOTO`,
 labels, `IF EXIST`, `CALL`, `SHIFT` and `ECHO OFF`.  It runs `AUTOEXEC.BAT` at
 startup and starts other programs through `CreateProcessW`.
+
+## The agent
+
+`agent.py` is a local model working through the port unattended.  It reads
+[`AGENT-PLAN.md`](AGENT-PLAN.md), does one task at a time, and writes down what
+happened in [`AGENT-logs.md`](AGENT-logs.md).  Progress is in
+[`AGENT-STATE.json`](AGENT-STATE.json).
+
+```sh
+./agent.py --status     # what is done, what is next
+./agent.py              # work until the goal is met
+./agent.py --once       # one task
+./agent.py --task 12    # a specific task
+```
+
+It is built around three facts about a small model, and every design choice
+follows from them.
+
+**Its context is finite, so the plan is a file.**  Two hundred tasks do not fit
+in a prompt that also has to hold source code.  The agent reads the plan from
+disk, sends the model only the task it is on, and writes state back.  Nothing
+survives between runs except what was written down - which is also what makes a
+week of unattended work auditable.
+
+**It will claim success, so the machine decides.**  A change is believed only
+when `./kosmos_build.py test all` passes: the images build, both firmware paths
+boot, and the boot checks compare what the guest printed and what it drew.  A
+claim of "DONE" that does not survive that is treated as a failed attempt.
+
+**It can delete working code faster than it can write new code.**  The first real
+run replaced a fifteen hundred line build script with a five line note about it,
+because the model answered in the wrong language and nothing checked.  So now:
+a file must be read before it can be written, a write that shrinks a long file to
+a fifth of its size is refused outright, the previous contents are kept, and a
+write that breaks the build is reverted.  Three attempts, then the task is marked
+blocked and the agent moves on, so one impossible task does not stall the rest.
+
+The rule the plan is built on: **no stubs**.  A function that returns a fake
+success is worse than one that does not exist, because it makes the next ten
+tasks lie.  If a task cannot be done because something underneath is missing,
+the thing underneath is the task.
 
 ## Status
 

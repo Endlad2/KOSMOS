@@ -1,0 +1,126 @@
+{
+  "updated": "2026-11-29 12:05:11",
+  "goal": "Supermium launches and loads a web page",
+  "tasks": [
+    {
+      "id": 1,
+      "status": "done",
+      "attempts": 1,
+      "last_error": ""
+    },
+    {
+      "id": 2,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 3,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 4,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 5,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 6,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 7,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 8,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 9,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 10,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 11,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 12,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 13,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 14,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 15,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 16,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 17,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 18,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 19,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    },
+    {
+      "id": 20,
+      "status": "pending",
+      "attempts": 0,
+      "last_error": ""
+    }
+  ]
+}
