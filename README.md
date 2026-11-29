@@ -294,47 +294,6 @@ redirection, `%NAME%` and `%1` expansion, and a batch interpreter with `GOTO`,
 labels, `IF EXIST`, `CALL`, `SHIFT` and `ECHO OFF`.  It runs `AUTOEXEC.BAT` at
 startup and starts other programs through `CreateProcessW`.
 
-## The agent
-
-`agent.py` is a local model working through the port unattended.  It reads
-[`AGENT-PLAN.md`](AGENT-PLAN.md), does one task at a time, and writes down what
-happened in [`AGENT-logs.md`](AGENT-logs.md).  Progress is in
-[`AGENT-STATE.json`](AGENT-STATE.json).
-
-```sh
-./agent.py --status     # what is done, what is next
-./agent.py              # work until the goal is met
-./agent.py --once       # one task
-./agent.py --task 12    # a specific task
-```
-
-It is built around three facts about a small model, and every design choice
-follows from them.
-
-**Its context is finite, so the plan is a file.**  Two hundred tasks do not fit
-in a prompt that also has to hold source code.  The agent reads the plan from
-disk, sends the model only the task it is on, and writes state back.  Nothing
-survives between runs except what was written down - which is also what makes a
-week of unattended work auditable.
-
-**It will claim success, so the machine decides.**  A change is believed only
-when `./kosmos_build.py test all` passes: the images build, both firmware paths
-boot, and the boot checks compare what the guest printed and what it drew.  A
-claim of "DONE" that does not survive that is treated as a failed attempt.
-
-**It can delete working code faster than it can write new code.**  The first real
-run replaced a fifteen hundred line build script with a five line note about it,
-because the model answered in the wrong language and nothing checked.  So now:
-a file must be read before it can be written, a write that shrinks a long file to
-a fifth of its size is refused outright, the previous contents are kept, and a
-write that breaks the build is reverted.  Three attempts, then the task is marked
-blocked and the agent moves on, so one impossible task does not stall the rest.
-
-The rule the plan is built on: **no stubs**.  A function that returns a fake
-success is worse than one that does not exist, because it makes the next ten
-tasks lie.  If a task cannot be done because something underneath is missing,
-the thing underneath is the task.
-
 ## Status
 
 Working today:

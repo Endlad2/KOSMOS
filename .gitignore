@@ -6,15 +6,9 @@
 # someone bypasses it.
 /target/
 
-# Python bytecode from the tools in tools/ and from the agent.
+# Python bytecode from the tools in tools/.
 __pycache__/
 *.pyc
-
-# The agent's running commentary.  `AGENT-logs.md`, `AGENT-PLAN.md` and
-# `AGENT-STATE.json` *are* committed: they are how a person sees what a week of
-# unattended work did.  This file is the noise behind them - every model call,
-# every command, thousands of lines - and belongs on the machine that ran it.
-/AGENT-run.log
 
 # Scratch space for tools written to check one thing once - a PE header dump, a
 # conversion, a probe.  Kept on disk while it is useful, never committed.
