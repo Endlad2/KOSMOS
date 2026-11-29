@@ -57,6 +57,23 @@ TARGET_DIR = BUILD / "cargo"
 #: Where the crates live.
 SRC = ROOT
 
+#: The container image every build runs in.
+#:
+#: A build image is the answer to "it works on my machine".  Everything KOSMOS
+#: needs - Rust with three targets, fasm, mingw, mtools, QEMU, OVMF - is in one
+#: image, so a build on a laptop, on a CI runner and in the agent's loop are the
+#: same build.  The workflow in `.github/workflows/docker.yml` publishes it.
+IMAGE = os.environ.get("KOSMOS_BUILD_IMAGE", "ghcr.io/endlad2/kosmos-builder:latest")
+
+#: Set when this script is already running inside the image.  The container sets
+#: it, and its presence is what stops the build from trying to start another
+#: container for ever.
+IN_CONTAINER = os.environ.get("KOSMOS_IN_CONTAINER") == "1"
+
+#: Commands that do not need the container.  `doctor` is how a person finds out
+#: whether their machine can run one; `clean` only deletes files.
+LOCAL_COMMANDS = {"doctor", "clean"}
+
 #: Kernel is linked at 2 MiB by kernel/link/kernel.ld.
 KERNEL_LOAD_ADDR = 0x0020_0000
 #: The Rust half of the BIOS stage 2 is linked at 64 KiB.
@@ -1368,6 +1385,85 @@ def cmd_clean(args: argparse.Namespace) -> int:
     return 0
 
 
+def pull_image() -> None:
+    """Fetch the build image, so the build is against what is published.
+
+    Pulling first is the whole point: a stale local image builds a different tree
+    than CI does, and the difference is invisible until something fails for no
+    reason.  A pull that fails is not fatal - an offline machine should still be
+    able to build with the image it already has - but it is worth saying so.
+    """
+    if CTX.dry_run:
+        log(f"$ docker pull {IMAGE}")
+        return
+    result = subprocess.run(
+        ["docker", "pull", IMAGE],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        print(
+            f"  warning: cannot pull {IMAGE}; using the local copy if there is one",
+            file=sys.stderr,
+            flush=True,
+        )
+        for line in (result.stderr or "").strip().splitlines()[-3:]:
+            print(f"    {line}", file=sys.stderr, flush=True)
+    else:
+        log(f"image: {IMAGE} (pulled)")
+
+
+def run_in_container(argv: list[str]) -> int:
+    """Run this script again inside the build image.
+
+    The source is mounted rather than copied: the image is a toolchain and the
+    tree is whatever is on disk right now.  The user and group ids are passed
+    through so that files the build writes belong to the person who asked for
+    them - a build that leaves root-owned files in the tree breaks the next one.
+
+    The cargo caches live outside the tree, in `.agent-cache/`, so that they
+    survive between runs and are not part of the repository.
+    """
+    if shutil.which("docker") is None:
+        raise BuildError(
+            "docker is not installed.  KOSMOS builds inside a container; "
+            "install docker or run './kosmos_build.py doctor' for details."
+        )
+
+    cache = ROOT.parent / ".agent-cache"
+    cache.mkdir(exist_ok=True)
+
+    command = [
+        "docker", "run", "--rm", "-i",
+        # QEMU's default shared memory segment is too small for a desktop, and
+        # the failure is a confusing X error rather than an out of memory.
+        "--shm-size=512m",
+        "-v", f"{ROOT}:/src",
+        "-v", f"{cache}:/cache",
+        "-w", "/src",
+        "-e", "KOSMOS_IN_CONTAINER=1",
+        "-e", "CARGO_HOME=/cache/cargo",
+        "-e", "RUSTUP_HOME=/opt/rustup",
+        "-e", "CARGO_TARGET_DIR=/cache/target",
+        "-e", "HOME=/tmp",
+        "-u", f"{os.getuid()}:{os.getgid()}",
+        IMAGE,
+        "python3", "kosmos_build.py", *argv,
+    ]
+    if CTX.verbose or CTX.dry_run:
+        log("$ " + " ".join(shlex_quote(part) for part in command))
+    if CTX.dry_run:
+        return 0
+
+    pull_image()
+    try:
+        return subprocess.run(command, cwd=str(ROOT)).returncode
+    except KeyboardInterrupt:
+        return 130
+    except OSError as exc:
+        raise BuildError(f"cannot run the build container: {exc}") from exc
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="kosmos_build.py",
@@ -1400,6 +1496,15 @@ def main(argv: list[str]) -> int:
     sub.add_parser("clean", help="remove build/").set_defaults(func=cmd_clean)
 
     args = parser.parse_args(argv)
+
+    # Everything except the two local commands runs inside the image.  The check
+    # is on the environment rather than on a flag so that the container can run
+    # this same file without being told it is in one.
+    if not IN_CONTAINER and args.command not in LOCAL_COMMANDS:
+        CTX.verbose = args.verbose
+        CTX.dry_run = args.dry_run
+        return run_in_container(argv)
+
     CTX.verbose = args.verbose
     CTX.dry_run = args.dry_run
     CTX.jobs = args.jobs

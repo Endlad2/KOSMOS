@@ -1,0 +1,101 @@
+# Build the KOSMOS build image.
+#
+# The image is the toolchain: Rust with the three targets KOSMOS needs, fasm,
+# mtools, dosfstools, mingw, QEMU and OVMF.  It is published to the GitHub
+# container registry so that a build anywhere - a laptop, a CI runner, the agent -
+# is the same build, and so that `kosmos_build.py` can pull it instead of asking
+# someone to install nine things.
+#
+# Two things trigger this:
+#
+#   * a push that changes the Dockerfile, which is the only thing that can change
+#     what is in the image;
+#   * a schedule, because the base image and the Debian packages move underneath
+#     a pinned Dockerfile and a build image that quietly rots is worse than one
+#     that is rebuilt weekly.
+#
+# The tags are deliberate: `latest` is what the build tool pulls, and a dated tag
+# is what a person can pin to when they need to reproduce an old build.
+
+name: docker
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/docker.yml
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+  schedule:
+    # Monday, 04:00 UTC.  Early enough that a broken rebuild is noticed on Monday
+    # rather than in the middle of the week.
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/kosmos-builder
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the container registry
+        # Only on a push: a pull request from a fork cannot push, and must not
+        # try.  The build still runs there, which is the point - a Dockerfile that
+        # does not build should be caught before it is merged.
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Work out the tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+            type=sha,prefix=sha-,format=short
+            type=schedule,pattern=weekly-{{date 'YYYYMMDD'}}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # The Dockerfile needs no source: it is a toolchain, and the source is
+          # mounted when it runs.
+          file: Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # The toolchain is the expensive part and it changes rarely, so the
+          # cache is what makes a rebuild a minute rather than fifteen.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check that the image works
+        # A build that succeeds and produces an image that cannot run the build
+        # tool is not a successful build.  This is the cheapest possible check:
+        # the image's own default command is `kosmos_build.py doctor`, which
+        # reports every tool it needs.
+        if: github.event_name != 'pull_request'
+        run: |
+          docker run --rm "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" \
+            python3 kosmos_build.py --help

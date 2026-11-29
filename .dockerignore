@@ -1,0 +1,6 @@
+# The build image needs no source at all: it is a toolchain, and the source is
+# mounted at run time.  Excluding everything keeps the context a few hundred
+# bytes and makes sure a gigabyte of reference implementation never gets sent to
+# the daemon.
+*
+!Dockerfile

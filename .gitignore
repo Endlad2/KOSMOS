@@ -2,13 +2,19 @@
 /build/
 
 # A target directory left by running `cargo` by hand.  The build tool sets
-# CARGO_TARGET_DIR to a directory under build/, so this only appears when
+# CARGO_TARGET_DIR to a directory outside the tree, so this only appears when
 # someone bypasses it.
 /target/
 
-# Python bytecode from the tools in tools/.
+# Python bytecode from the tools in tools/ and from the agent.
 __pycache__/
 *.pyc
+
+# The agent's running commentary.  `AGENT-logs.md`, `AGENT-PLAN.md` and
+# `AGENT-STATE.json` *are* committed: they are how a person sees what a week of
+# unattended work did.  This file is the noise behind them - every model call,
+# every command, thousands of lines - and belongs on the machine that ran it.
+/AGENT-run.log
 
 # Editor and OS noise.
 *.swp
