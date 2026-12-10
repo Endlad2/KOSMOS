@@ -152,6 +152,7 @@ pub extern "win64" fn abort() -> ! {
 
 /// `exit`.
 pub extern "win64" fn exit(code: i32) -> ! {
+    crate::crt_process::cexit();
     with_host(|host| host.exit_process(code))
 }
 
@@ -250,7 +251,11 @@ pub extern "win64" fn c_wcschr(text: LPCWSTR, target: WCHAR) -> LPCWSTR {
 macro_rules! math_exports {
     ($($name:ident => $implementation:ident),* $(,)?) => {$(
         pub extern "win64" fn $name(x: u64) -> u64 {
-            libm::$implementation(f64::from_bits(x)).to_bits()
+            let x = f64::from_bits(x);
+            let result = libm::$implementation(x);
+            #[cfg(target_os = "none")]
+            let result = crate::crt_process::math_result(stringify!($implementation), x, 0.0, result);
+            result.to_bits()
         }
     )*};
 }
@@ -313,4 +318,77 @@ mod tests {
         assert_eq!(c_isnan(c_sqrt((-1.0f64).to_bits())), 1);
         assert_eq!(c_finite(f64::INFINITY.to_bits()), 0);
     }
+}
+
+/// CRT startup runs constructor callbacks in user mode, in address order.
+pub extern "win64" fn initterm(first: usize, last: usize) {
+    if last < first || (last - first) % 8 != 0 || last - first > 65536
+        || !crt_buffer(first, last - first)
+    { return; }
+    for at in (first..last).step_by(8) {
+        let callback = unsafe { (at as *const u64).read_unaligned() };
+        if callback != 0 { crate::module::user_callback(callback as usize, [0; 4]); }
+    }
+}
+
+pub extern "win64" fn amsg_exit(error: i32) -> ! {
+    kosmos_log::write_args(format_args!("CRT startup error R{error:04}\n"));
+    with_host(|h| h.exit_process(255))
+}
+
+/// __wgetmainargs supplies UTF-16 argv and an empty native environment.
+/// KOSMOS has no process environment variables yet.
+pub extern "win64" fn wgetmainargs(argc: *mut i32, argv: *mut u64, env: *mut u64,
+    expand_wildcards: i32, _startup: *const u32) -> i32
+{
+    if !crate::base_api::valid(argc) || !crate::base_api::valid(argv)
+        || !crate::base_api::valid(env) { return -1; }
+    let line = with_host(|h| h.command_line());
+    let mut args = crate::crt_data::command_args(&line);
+    if expand_wildcards != 0 {
+        args = expand_args(args);
+    }
+    let pointer_bytes = (args.len() + 2) * 8;
+    let text_bytes = args.iter().map(|arg| (arg.encode_utf16().count() + 1) * 2).sum::<usize>();
+    let memory = c_malloc(pointer_bytes + text_bytes).cast::<u8>();
+    if memory.is_null() { return -1; }
+    let mut tail = pointer_bytes;
+    for (i, arg) in args.iter().enumerate() {
+        unsafe { memory.cast::<u64>().add(i).write((memory.add(tail)) as u64) };
+        for unit in arg.encode_utf16().chain(core::iter::once(0)) {
+            unsafe { memory.add(tail).cast::<u16>().write_unaligned(unit) };
+            tail += 2;
+        }
+    }
+    let env_index = args.len() + 1;
+    unsafe {
+        memory.cast::<u64>().add(args.len()).write(0);
+        memory.cast::<u64>().add(env_index).write(0);
+        argc.write_unaligned(args.len() as i32);
+        argv.write_unaligned(memory as u64);
+        env.write_unaligned(memory.cast::<u64>().add(env_index) as u64);
+    }
+    0
+}
+
+fn expand_args(args: alloc::vec::Vec<alloc::string::String>) -> alloc::vec::Vec<alloc::string::String> {
+    let mut result = alloc::vec::Vec::new();
+    for (i, arg) in args.into_iter().enumerate() {
+        if i == 0 || !arg.contains(['*', '?']) { result.push(arg); continue; }
+        let (prefix, pattern) = arg.rfind(['\\', '/']).map_or(("", arg.as_str()), |n| arg.split_at(n + 1));
+        let paths = with_host(|host| {
+            let directory = if prefix.is_empty() { host.current_directory() } else { host.resolve_path(prefix) };
+            host.list_directory(&directory)
+        });
+        let start = result.len();
+        if let Some(paths) = paths {
+            for entry in paths {
+                if crate::kernel32::wildcard_matches(pattern, &entry.name) && !matches!(entry.name.as_str(), "." | "..") {
+                    result.push(alloc::format!("{prefix}{}", entry.name));
+                }
+            }
+        }
+        if result.len() == start { result.push(arg); }
+    }
+    result
 }

@@ -137,14 +137,6 @@ pub trait Host {
     /// enumerates them to find out where it can store things.
     fn volumes(&mut self) -> Vec<(char, String)>;
 
-    /// Load and run a program, returning its exit code.
-    ///
-    /// The call blocks: the child runs to completion and the parent resumes
-    /// afterwards.  That is all a shell needs, and it is what the Win32
-    /// contract describes when the caller follows `CreateProcess` with
-    /// `WaitForSingleObject`.
-    fn spawn(&mut self, path: &str, command_line: &str) -> Option<i32>;
-
     /// Read a whole file, or `None` when it cannot be opened.
     ///
     /// Separate from the handle based file functions because a program image has
@@ -272,9 +264,12 @@ pub trait Host {
     fn map_user_memory(&mut self, size: usize) -> Option<u64>;
 
     /// Base of the current executable or an already mapped image.
+    fn process_id(&self) -> u32;
+    fn thread_id(&self) -> u32;
     fn module_base(&self, name: Option<&str>) -> Option<u64>;
     fn is_system_module(&self, base: u64) -> bool;
     fn module_proc(&self, base: u64, name: &str) -> Option<u64>;
+    fn pe_resource(&self, base: u64, kind: u16, id: u16) -> Option<Vec<u8>>;
     fn string_resource(&self, base: u64, id: u16) -> Option<(u64, Vec<u16>)>;
     /// Check that the entire buffer is accessible to the calling program.
     fn user_buffer(&self, address: usize, length: usize) -> bool;

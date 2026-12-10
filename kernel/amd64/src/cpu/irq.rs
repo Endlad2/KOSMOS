@@ -313,14 +313,6 @@ fn keyboard_byte(scancode: u8) {
     // because a chord built from them is a command rather than a character.
     let ch = if state.control && ch.is_ascii_alphabetic() { ch & 0x1F } else { ch };
 
-    // Echo printable characters and newlines: the console has no line
-    // discipline of its own yet, and a user typing into a program needs to see
-    // what they typed.
-    if ch >= 0x20 || ch == b'\n' {
-        let text = [ch];
-        kosmos_log::write_bytes(&text);
-    }
-
     let event = KeyEvent { character: ch, control: state.control, alt: state.alt, shift: state.shift };
     let next = (state.head + 1) % KEY_BUFFER_LEN;
     if next != state.tail {
@@ -331,7 +323,11 @@ fn keyboard_byte(scancode: u8) {
 
 /// Pop one character from the keyboard buffer.
 pub fn read_char() -> Option<u8> {
-    read_key().map(|event| event.character)
+    let ch = read_key()?.character;
+    // Console input has a line discipline. GUI consumers use read_key, which
+    // must not write characters across a framebuffer window.
+    if ch >= 0x20 || ch == b'\n' { kosmos_log::write_bytes(&[ch]); }
+    Some(ch)
 }
 
 /// The next key press, with its modifiers.

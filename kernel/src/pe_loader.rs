@@ -40,6 +40,7 @@ const MAX_IMAGES: usize = 16;
 /// Where each loaded image ended up, so imports can be resolved across them.
 struct Mapping {
     base: u64,
+    pid: u32,
     frames: Vec<u64>,
     name: String,
     file: Vec<u8>,
@@ -47,6 +48,11 @@ struct Mapping {
 }
 
 static mut LOADED: Vec<Mapping> = Vec::new();
+static NEXT_PID: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+pub fn current_pid() -> u32 {
+    unsafe { (&*core::ptr::addr_of!(LOADED)).last().map_or(0, |p| p.pid) }
+}
 
 /// Result of loading an image.
 pub struct LoadedImage {
@@ -56,6 +62,8 @@ pub struct LoadedImage {
     pub entry: u64,
     /// Size of the image in memory.
     pub size: u64,
+    /// Whether this image requests the GUI subsystem.
+    pub gui: bool,
     /// Number of imports bound.
     pub imports: usize,
     /// Number of relocations applied.
@@ -237,9 +245,10 @@ pub fn load(image: Vec<u8>, name: &str, command_line: &str) -> Result<LoadedImag
     };
 
     let entry = base + u64::from(parsed.entry_point);
+    let gui = parsed.subsystem == 2;
     // SAFETY: single threaded loader. Record only complete mappings.
     unsafe {
-        (*core::ptr::addr_of_mut!(LOADED)).push(Mapping { base, frames: mapped, name: String::from(name), file: image, parsed });
+        (*core::ptr::addr_of_mut!(LOADED)).push(Mapping { base, pid: NEXT_PID.fetch_add(1, core::sync::atomic::Ordering::Relaxed), frames: mapped, name: String::from(name), file: image, parsed });
     }
 
     kinfo!(
@@ -247,7 +256,7 @@ pub fn load(image: Vec<u8>, name: &str, command_line: &str) -> Result<LoadedImag
          {imports} imports, {relocations} relocations"
     );
 
-    Ok(LoadedImage { base, entry, size, imports, relocations })
+    Ok(LoadedImage { base, entry, size, gui, imports, relocations })
 }
 
 /// Resolve one import against the Win32 subsystem.
@@ -282,6 +291,13 @@ pub fn module_base(name: Option<&str>) -> Option<u64> {
     }
 }
 
+pub fn resource(base: u64, kind: u16, id: u16) -> Option<Vec<u8>> {
+    let loaded = unsafe { &*core::ptr::addr_of!(LOADED) };
+    let mapping = loaded.iter().find(|mapping| mapping.base == base)?;
+    Some(kosmos_pe::resource_by_id(&mapping.file, &mapping.parsed, kind, id, 1033)
+        .ok()??.to_vec())
+}
+
 /// Find a string resource inside a mapped PE image.
 pub fn string_resource(base: u64, id: u16) -> Option<(u64, Vec<u16>)> {
     let loaded = unsafe { &*core::ptr::addr_of!(LOADED) };
@@ -300,6 +316,9 @@ pub fn unload(base: u64) {
     let loaded = unsafe { &mut *core::ptr::addr_of_mut!(LOADED) };
     if let Some(index) = loaded.iter().position(|mapping| mapping.base == base) {
         let mapping = loaded.swap_remove(index);
+        crate::user_fault::reset(mapping.pid);
+        kosmos_win32::user32::cleanup_process(mapping.pid);
+        kosmos_win32::crt_process::cleanup(mapping.pid);
         release(base, &mapping.frames);
     }
 }

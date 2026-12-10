@@ -162,7 +162,13 @@ fn run_at(entry: u64, stack_top: u64, command_line: &str) -> Result<i32, SpawnEr
     kdebug!("spawn: entering ring 3 at {entry:#x}, stack {stack_top:#x}");
     // SAFETY: the image, the stack and the trampoline are mapped and user
     // accessible, and the kernel stack is ours.
-    let code = unsafe { usermode::enter_nested(entry, stack_top - 40, kernel_stack.top) } as i32;
+    let code = unsafe {
+        let teb = process::init_teb(trampoline, stack_top, stack_base);
+        let old = usermode::swap_teb(teb);
+        let result = usermode::enter_nested(entry, stack_top - 40, kernel_stack.top);
+        usermode::swap_teb(old);
+        result
+    } as i32;
 
     // SAFETY: single threaded.
     unsafe { *core::ptr::addr_of_mut!(DEPTH) = depth };

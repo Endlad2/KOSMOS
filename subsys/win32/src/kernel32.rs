@@ -871,7 +871,7 @@ pub extern "win64" fn FindClose(handle: HANDLE) -> BOOL {
 }
 
 /// Match a DOS style wildcard (`*`, `?`) against a name, case insensitively.
-fn wildcard_matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn wildcard_matches(pattern: &str, name: &str) -> bool {
     if pattern == "*" || pattern == "*.*" {
         return true;
     }
@@ -1001,7 +1001,7 @@ pub extern "win64" fn CreateProcessW(
     }
     kdebug!("CreateProcessW({resolved})");
 
-    match with_host(|host| host.spawn(&resolved, &line)) {
+    match crate::module::spawn(&resolved, &line) {
         Some(code) => {
             LAST_ERROR.store(error::SUCCESS, Ordering::Relaxed);
             if !information.is_null() {

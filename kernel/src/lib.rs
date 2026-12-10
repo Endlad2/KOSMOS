@@ -16,6 +16,7 @@
 
 extern crate alloc;
 
+mod callbacks;
 pub mod console;
 pub mod crash;
 pub mod dlls;
@@ -30,6 +31,7 @@ pub mod syscall;
 pub mod thread;
 pub mod thunks;
 pub mod win32;
+mod user_fault;
 
 
 #[global_allocator]
@@ -198,6 +200,11 @@ fn syscall_entry(frame: &mut arch::cpu::idt::InterruptFrame, fx: &mut arch::cpu:
     // KOSMOS uses for its own system calls.  Those calls need the whole register
     // frame, because the Windows convention passes arguments in different
     // registers and partly on the stack.
+    if frame.rax == syscall::number::CALLBACK_RETURN {
+        callbacks::returned(frame);
+        frame.rax = syscall::error::NO_SYSCALL as u64;
+        return;
+    }
     if thunks::is_win32_call(frame.rax) {
         frame.rax = thunks::dispatch(frame, fx);
         return;
@@ -345,6 +352,7 @@ fn run_init() {
     // Number the Win32 functions, then map the DLLs that carry their thunks.
     // The order matters: the loader patches each thunk with the id it finds
     // here, so the table has to exist first.
+    arch::cpu::idt::install_user_fault_handler(user_fault::handle);
     thunks::build();
     dlls::load_all();
 
@@ -361,6 +369,9 @@ fn run_init() {
     // problem the user needs to see is worth the disruption.
     kosmos_log::set_max_level(kosmos_log::Level::Warn);
 
+    if loaded.gui {
+        if let Some(console) = arch::console() { console.clear(); }
+    }
     let code = process::run_image(&shell, loaded.entry, loaded.base, loaded.size);
     pe_loader::unload(loaded.base);
     kosmos_log::kwarn!("{shell} finished with code {code}");

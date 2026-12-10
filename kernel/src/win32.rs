@@ -248,10 +248,6 @@ impl Host for KernelHost {
         kosmos_log::size()
     }
 
-    fn spawn(&mut self, path: &str, command_line: &str) -> Option<i32> {
-        crate::spawn::run_file(path, command_line)
-    }
-
     fn read_whole_file(&mut self, path: &str) -> Option<Vec<u8>> {
         fs::read_file(&self.resolve(path))
     }
@@ -420,6 +416,9 @@ impl Host for KernelHost {
         crate::objects::duplicate(handle, access)
     }
 
+    fn process_id(&self) -> u32 { crate::pe_loader::current_pid() }
+    fn thread_id(&self) -> u32 { crate::thread::current().unwrap_or(0) as u32 + 1 }
+
     fn module_base(&self, name: Option<&str>) -> Option<u64> {
         let name = name.map(|n| n.rsplit(['\\', '/']).next().unwrap_or(n));
         crate::pe_loader::module_base(name)
@@ -432,6 +431,10 @@ impl Host for KernelHost {
 
     fn module_proc(&self, base: u64, name: &str) -> Option<u64> {
         crate::dlls::proc_by_name(base, name)
+    }
+
+    fn pe_resource(&self, base: u64, kind: u16, id: u16) -> Option<Vec<u8>> {
+        crate::pe_loader::resource(base, kind, id)
     }
 
     fn string_resource(&self, base: u64, id: u16) -> Option<(u64, Vec<u16>)> {
@@ -506,6 +509,8 @@ pub fn init(command_line: String) {
     // only touched while the subsystem is not running.
     let pointer: *mut KernelHost = host;
     // SAFETY: `pointer` points at a leaked `Box`, so it is valid forever.
+    kosmos_win32::module::install_user_callback(crate::callbacks::invoke);
+    kosmos_win32::module::install_spawn(crate::spawn::run_file);
     kosmos_win32::install_host(unsafe { &mut *pointer });
     // SAFETY: as above; single threaded.
     unsafe { *core::ptr::addr_of_mut!(HOST) = Some(&mut *pointer) };

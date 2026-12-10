@@ -79,9 +79,9 @@ impl RECT {
 /// How the background behind text is treated.
 pub mod background {
     /// Paint the background with the current background colour.
-    pub const OPAQUE: i32 = 1;
+    pub const OPAQUE: i32 = 2;
     /// Leave the background alone.
-    pub const TRANSPARENT: i32 = 2;
+    pub const TRANSPARENT: i32 = 1;
 }
 
 /// A device context: where drawing goes and what it looks like.
@@ -486,3 +486,55 @@ pub extern "win64" fn ReleaseDC(_hwnd: HWND, hdc: HDC) -> i32 {
 /// Keep `String` referenced; the module uses it through `alloc` in one place.
 #[allow(dead_code)]
 fn _unused(_: String) {}
+
+/// Stock solid brushes; ownership stays with GDI.
+#[no_mangle]
+pub extern "win64" fn GetStockObject(index: i32) -> HGDIOBJ {
+    match index {
+        0 => CreateSolidBrush(0xffffff),
+        1 => CreateSolidBrush(0xc0c0c0),
+        2 => CreateSolidBrush(0x808080),
+        3 => CreateSolidBrush(0x404040),
+        4 => CreateSolidBrush(0x000000),
+        _ => core::ptr::null_mut(),
+    }
+}
+
+pub extern "win64" fn DrawFrameControl(hdc: HDC, area: *mut RECT, kind: u32, state: u32) -> BOOL {
+    if kind != 4 || !crate::base_api::valid(area) || context_mut(hdc).is_none() {
+        return FALSE;
+    }
+    let area = unsafe { area.read_unaligned() };
+    if area.is_empty() { return FALSE; }
+    let pressed = state & 0x0200 != 0;
+    fill(hdc, area, if pressed { 0xbfbfbf } else { 0xe9e9e9 });
+    frame(hdc, area, 0x757575);
+    if area.width() > 2 && area.height() > 2 {
+        let bevel = if pressed { 0x969696 } else { 0xffffff };
+        fill(hdc, RECT::new(area.left+1,area.top+1,area.right-1,area.top+2), bevel);
+        fill(hdc, RECT::new(area.left+1,area.top+1,area.left+2,area.bottom-1), bevel);
+    }
+    TRUE
+}
+
+pub extern "win64" fn DrawStateW(hdc: HDC, brush: HBRUSH, callback: usize, data: LPARAM,
+    word: WPARAM, x: i32, y: i32, _width: i32, _height: i32, flags: u32) -> BOOL
+{
+    if callback != 0 || !matches!(flags & 0xf, 1 | 2) { return FALSE; }
+    let string = data as LPCWSTR;
+    let text = if word != 0 {
+        if word > 32768 || !with_host(|h| h.user_buffer(string as usize, word * 2)) { return FALSE; }
+        let units: alloc::vec::Vec<_> = (0..word).map(|i| unsafe { string.add(i).read_unaligned() }).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        let Some(text) = crate::base_api::load_wide(string, 32768) else { return FALSE; };
+        text
+    };
+    let Some(context) = context_mut(hdc) else { return FALSE; };
+    let saved = context.text_colour;
+    if flags & 0x0020 != 0 { context.text_colour = 0x808080; }
+    if flags & 0x0080 != 0 && !brush.is_null() { context.text_colour = brush as u32 & 0xffffff; }
+    draw_text(hdc, x, y, &text);
+    SetTextColor(hdc, saved);
+    TRUE
+}

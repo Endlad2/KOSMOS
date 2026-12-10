@@ -27,7 +27,7 @@ global_asm!(
     r#"
 .global kosmos_user_enter
 kosmos_user_enter:
-    // rdi = entry point, rsi = user stack top, rcx = argument for the thread
+    // SysV: rdi = entry, rsi = user RSP, rdx/rcx/r8/r9 = Win64 arguments.
     //
     // Everything the caller had in a callee-saved register is pushed onto the
     // kernel stack first.  It has to be: user code and the system calls it makes
@@ -58,8 +58,11 @@ kosmos_user_enter:
     fxsave64 [rsp]
     fxrstor64 [rip + kosmos_initial_fx]
 
-    mov rdx, [rip + kosmos_saved_rsp]
-    mov [rdx], rsp
+    mov r11, [rip + kosmos_saved_rsp]
+    mov [r11], rsp
+
+    # Place the first two arguments in their Win64 positions.
+    xchg rcx, rdx
 
     // User data segment everywhere; the kernel's segments are restored on the
     // way out by the interrupt stub.
@@ -67,11 +70,8 @@ kosmos_user_enter:
     mov ds, ax
     mov es, ax
     mov fs, ax
-    mov gs, ax
 
-    // The frame iretq pops.  `rcx` is deliberately left alone: a thread started
-    // by `CreateThread` receives its parameter there, and nothing between the
-    // call and the `iretq` touches it.
+    // Build the privilege transition without disturbing the four arguments.
     push 0x23            // ss
     push rsi             // rsp
     push 0x202           // rflags: IF set, reserved bit set
@@ -100,7 +100,6 @@ kosmos_user_exit:
     mov ds, cx
     mov es, cx
     mov fs, cx
-    mov gs, cx
     ret
 
 // Where the running thread's saved kernel stack pointer lives.  A pointer to a
@@ -131,7 +130,7 @@ extern "C" {
     /// The assembly routine saves the kernel stack pointer before the `iretq`,
     /// and `kosmos_user_exit` restores it, so this really does return.
     #[link_name = "kosmos_user_enter"]
-    fn kosmos_user_enter(entry: u64, stack_top: u64, unused: u64, argument: u64) -> u64;
+    fn kosmos_user_enter(entry: u64, stack_top: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64;
     /// Return from ring 3 to the kernel frame saved by [`enter`].
     fn kosmos_user_exit(code: u64);
 }
@@ -159,7 +158,7 @@ pub unsafe fn enter(entry: u64, stack_top: u64) -> u64 {
 pub unsafe fn enter_with(entry: u64, stack_top: u64, argument: u64) -> u64 {
     // SAFETY: the assembly routine saves the kernel stack and iretqs into the
     // user entry point.
-    kosmos_user_enter(entry, stack_top, 0, argument)
+    kosmos_user_enter(entry, stack_top, argument, 0, 0, 0)
 }
 
 /// Leave ring 3 and return to the kernel, carrying `code`.
@@ -167,7 +166,15 @@ pub unsafe fn enter_with(entry: u64, stack_top: u64, argument: u64) -> u64 {
 /// # Safety
 /// Only valid from a system call handler that was reached through [`enter`].
 pub unsafe fn exit_to_kernel(code: i32) -> ! {
-    kosmos_user_exit(code as u64);
+    return_from_user(code as u64)
+}
+
+/// Complete a nested entry and return a full-width value to the kernel caller.
+///
+/// # Safety
+/// The running thread must have an active user entry frame.
+pub unsafe fn return_from_user(value: u64) -> ! {
+    kosmos_user_exit(value);
     // `kosmos_user_exit` returns into `enter`, so this is unreachable.
     core::hint::unreachable_unchecked()
 }
@@ -191,6 +198,14 @@ pub unsafe fn exit_to_kernel(code: i32) -> ! {
 /// `kernel_stack_top` must point at the top of a kernel stack that nobody else
 /// is using.
 pub unsafe fn enter_nested(entry: u64, stack_top: u64, kernel_stack_top: u64) -> u64 {
+    enter_nested_with_args(entry, stack_top, kernel_stack_top, [0; 4])
+}
+
+/// Like [`enter_nested`], but populates all four Win64 register arguments.
+///
+/// # Safety
+/// Same conditions as [`enter_nested`].
+pub unsafe fn enter_nested_with_args(entry: u64, stack_top: u64, kernel_stack_top: u64, args: [u64; 4]) -> u64 {
     // The previous `rsp0` goes in memory, not in a local: the child runs
     // arbitrary code in between and is entitled to clobber every register this
     // function might otherwise keep it in.
@@ -208,7 +223,7 @@ pub unsafe fn enter_nested(entry: u64, stack_top: u64, kernel_stack_top: u64) ->
     set_saved_rsp(&mut saved);
 
     gdt::set_kernel_stack(kernel_stack_top);
-    let code = kosmos_user_enter(entry, stack_top, 0, 0);
+    let code = kosmos_user_enter(entry, stack_top, args[0], args[1], args[2], args[3]);
 
     // SAFETY: restoring what was there before.
     set_saved_rsp(previous_slot);
@@ -251,4 +266,19 @@ pub unsafe fn saved_rsp() -> *mut u64 {
 /// `stack_top` must point at the top of a valid kernel stack.
 pub unsafe fn set_kernel_stack(stack_top: u64) {
     gdt::set_kernel_stack(stack_top);
+}
+
+
+/// Set the user GS base (NT_TIB/TEB) while executing a process or thread.
+/// SAFETY: base must point at that execution context's mapped TEB.
+pub unsafe fn swap_teb(base: u64) -> u64 {
+    const IA32_GS_BASE: u32 = 0xc0000101;
+    let low: u32;
+    let high: u32;
+    core::arch::asm!("rdmsr", in("ecx") IA32_GS_BASE,
+        out("eax") low, out("edx") high, options(nostack, preserves_flags));
+    core::arch::asm!("wrmsr", in("ecx") IA32_GS_BASE,
+        in("eax") base as u32, in("edx") (base >> 32) as u32,
+        options(nostack, preserves_flags));
+    (u64::from(high) << 32) | u64::from(low)
 }

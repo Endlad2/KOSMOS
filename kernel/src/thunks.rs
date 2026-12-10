@@ -134,7 +134,9 @@ pub fn dispatch(
         return 0;
     }
     // SAFETY: the export is a Win64 implementation and the copied stack range is mapped.
-    unsafe { win64::call(function.address, frame, fx, function.fp_abi) }
+    let ret = unsafe { win64::call(function.address, frame, fx, function.fp_abi) };
+    if function.fp_abi & 0x20 != 0 { fx.reset_fp_env(); }
+    ret
 }
 
 /// Compare module names the way Windows does: case insensitively, ignoring a

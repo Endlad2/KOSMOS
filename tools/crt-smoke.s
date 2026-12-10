@@ -90,6 +90,45 @@ _start:
     cmp dword ptr [rsp + 48], 87
     jne fail
 
+    lea rcx, [rip + callback]
+    mov edx, 0x10
+    mov r8d, 0x20
+    mov r9d, 0x30
+    mov qword ptr [rsp + 32], 0x40
+    call [rip + user_iat + 8]
+    mov rdx, 0x1234567887654321
+    cmp rax, rdx
+    jne fail
+
+    # Load a dialog, run WM_INITDIALOG and BM_CLICK, then dispatch the
+    # resulting WM_COMMAND from the child's real parent message queue.
+    xor ecx, ecx
+    mov edx, 102
+    xor r8d, r8d
+    lea r9, [rip + dialog_proc]
+    mov qword ptr [rsp + 32], 0x4321
+    call [rip + user_iat + 16]
+    test rax, rax
+    jz fail
+    mov [rsp + 56], rax
+    mov rcx, rax
+    mov edx, 201
+    mov r8d, 0xf5
+    xor r9d, r9d
+    mov qword ptr [rsp + 32], 0
+    call [rip + user_iat + 24]
+    lea rcx, [rip + message_buffer]
+    mov rdx, [rsp + 56]
+    xor r8d, r8d
+    xor r9d, r9d
+    call [rip + user_iat + 32]
+    cmp eax, 1
+    jne fail
+    lea rcx, [rip + message_buffer]
+    call [rip + user_iat + 40]
+    cmp byte ptr [rip + dialog_state], 2
+    jne fail
+
     mov ecx, -11
     call [rip + kernel_iat]
     mov rcx, rax
@@ -104,16 +143,63 @@ fail:
     mov ecx, 1
     call [rip + kernel_iat + 16]
     ud2
+callback:
+    mov ax, cs
+    and ax, 3
+    cmp ax, 3
+    jne bad_callback
+    cmp rcx, 0x10
+    jne bad_callback
+    cmp rdx, 0x20
+    jne bad_callback
+    cmp r8, 0x30
+    jne bad_callback
+    cmp r9, 0x40
+    jne bad_callback
+    sub rsp, 40
+    xor ecx, ecx
+    call [rip + kernel_iat + 24]
+    add rsp, 40
+    test rax, rax
+    jz bad_callback
+    mov rax, 0x1234567887654321
+    ret
+bad_callback:
+    xor eax, eax
+    ret
+dialog_proc:
+    cmp edx, 0x110
+    jne test_command
+    cmp r9, 0x4321
+    jne bad_callback
+    mov byte ptr [rip + dialog_state], 1
+    mov eax, 1
+    ret
+test_command:
+    cmp edx, 0x111
+    jne bad_callback
+    cmp r8, 201
+    jne bad_callback
+    cmp byte ptr [rip + dialog_state], 1
+    jne bad_callback
+    mov byte ptr [rip + dialog_state], 2
+    mov eax, 1
+    ret
+dialog_state:
+    .byte 0
+.p2align 3
+message_buffer:
+    .zero 64
 success:
     .string16 "CRT FP + data imports + resources OK\n"
 msvcrt_name:
     .asciz "msvcrt.dll"
 sqrt_name:
     .asciz "sqrt"
-.org 0x300
+.org 0x600
 crt_iat:
     .zero 48
 kernel_iat:
     .zero 48
 user_iat:
-    .zero 16
+    .zero 56

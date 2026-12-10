@@ -101,6 +101,12 @@ kosmos_switch_context:
     push r14
     push r15
 
+    mov ecx, 0xc0000101
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    push rax
+
     // Where this thread will resume: the return address the caller pushed, plus
     // the six above it.  A null destination means the caller has no context to
     // keep - it is starting a thread, not switching away from one.
@@ -117,6 +123,11 @@ kosmos_switch_context:
     // follows it.  That is exactly what happened first, and it presented as an
     // invalid opcode with an odd stack pointer.
     mov rsp, [rsi]
+    pop rax
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xc0000101
+    wrmsr
     pop r15
     pop r14
     pop r13
@@ -154,6 +165,7 @@ kosmos_thread_start:
 ///   top-8   entry point         <- the trampoline pops this and calls it
 ///   top-16  kosmos_thread_start <- what `ret` jumps to
 ///   top-24  rbp, rbx, r12..r15  <- six placeholders the pops consume
+///   top-72  IA32_GS_BASE
 ///   rsp     ...                  <- the thread's stack, growing down
 /// ```
 ///
@@ -162,7 +174,7 @@ kosmos_thread_start:
 ///
 /// # Safety
 /// `top` must be the top of a stack that belongs to the new thread and that
-/// nothing else is using, with room for the eight words written below it.
+/// nothing else is using, with room for the nine words written below it.
 pub unsafe fn prepare_stack(top: u64, entry: extern "C" fn() -> u64) -> Context {
     let mut cursor = top as *mut u64;
 
@@ -182,6 +194,9 @@ pub unsafe fn prepare_stack(top: u64, entry: extern "C" fn() -> u64) -> Context 
         cursor.write(0);
     }
 
+    // IA32_GS_BASE; a new kernel thread has no user TEB yet.
+    cursor = cursor.sub(1);
+    cursor.write(0);
     Context { rsp: cursor as u64 }
 }
 

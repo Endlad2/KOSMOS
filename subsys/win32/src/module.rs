@@ -138,3 +138,42 @@ pub fn resolve(module: &str, symbol: &str) -> Option<u64> {
 pub fn has_module(module: &str) -> bool {
     crate::modules::table().iter().any(|(name, _)| same_module(module, name))
 }
+
+
+/// User callback dispatch is separate from Host's mutable borrow: the function
+/// may reenter the Win32 subsystem and call Host again before it returns.
+type UserCallback = fn(u64, [u64; 4], Option<&[u8]>) -> Option<u64>;
+static USER_CALLBACK: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+pub fn install_user_callback(function: UserCallback) {
+    USER_CALLBACK.store(function as usize, core::sync::atomic::Ordering::Release);
+}
+
+pub fn user_callback(address: usize, args: [u64; 4]) -> Option<u64> {
+    user_callback_with_data(address, args, None)
+}
+
+/// Copy the supplied message structure to a temporary user buffer and give
+/// the callback its pointer as LPARAM. No supervisor pointers are exposed.
+pub fn user_callback_with_data(address: usize, args: [u64; 4], payload: Option<&[u8]>) -> Option<u64> {
+    let dispatcher = USER_CALLBACK.load(core::sync::atomic::Ordering::Acquire);
+    if dispatcher == 0 { return None; }
+    let function: UserCallback = unsafe { core::mem::transmute(dispatcher) };
+    function(address as u64, args, payload)
+}
+
+
+type Spawn = fn(&str, &str) -> Option<i32>;
+static SPAWN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn install_spawn(function: Spawn) {
+    SPAWN.store(function as usize, core::sync::atomic::Ordering::Release);
+}
+
+pub fn spawn(path: &str, command_line: &str) -> Option<i32> {
+    let address = SPAWN.load(core::sync::atomic::Ordering::Acquire);
+    if address == 0 { return None; }
+    let function: Spawn = unsafe { core::mem::transmute(address) };
+    function(path, command_line)
+}

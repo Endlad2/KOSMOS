@@ -478,7 +478,11 @@ extern "C" fn user_thread_entry() -> u64 {
     // SAFETY: the entry point and stack are mapped and user accessible, and the
     // kernel stack recorded in the TSS is this thread's own.
     let code = unsafe {
-        crate::arch::cpu::usermode::enter_with(start.entry, start.stack_top - 40, start.parameter)
+        let teb = crate::process::init_teb(start.stack_base, start.stack_top, start.stack_base);
+        let old = crate::arch::cpu::usermode::swap_teb(teb);
+        let result = crate::arch::cpu::usermode::enter_with(start.entry, start.stack_top - 40, start.parameter);
+        crate::arch::cpu::usermode::swap_teb(old);
+        result
     };
 
     kernel_stack.release();

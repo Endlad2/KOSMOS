@@ -35,6 +35,7 @@ pub mod number {
     pub const TICKS: u64 = 5;
     /// Give up the CPU.
     pub const YIELD: u64 = 6;
+    pub const CALLBACK_RETURN: u64 = 7;
 }
 
 /// Negative return values.

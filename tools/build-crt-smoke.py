@@ -19,9 +19,9 @@ with tempfile.TemporaryDirectory() as work:
     payload = bytearray(raw.read_bytes())
 d = len(payload)
 groups = [
-    ("msvcrt.dll", 0x300, ["pow", "sqrt", "modf", "_wcmdln", "__winitenv"]),
-    ("kernel32.dll", 0x330, ["GetStdHandle", "WriteConsoleW", "ExitProcess", "GetModuleHandleA", "GetProcAddress"]),
-    ("user32.dll", 0x360, ["LoadStringW"]),
+    ("msvcrt.dll", 0x600, ["pow", "sqrt", "modf", "_wcmdln", "__winitenv"]),
+    ("kernel32.dll", 0x630, ["GetStdHandle", "WriteConsoleW", "ExitProcess", "GetModuleHandleA", "GetProcAddress"]),
+    ("user32.dll", 0x660, ["LoadStringW", "CallWindowProcW", "CreateDialogParamW", "SendDlgItemMessageW", "GetMessageW", "DispatchMessageW"]),
 ]
 directory_len = (len(groups) + 1) * 20
 payload.extend(bytes(directory_len))
@@ -32,19 +32,37 @@ for idx, (dll, iat, names) in enumerate(groups):
         struct.pack_into("<Q", payload, iat + slot*8, 0x1000 + len(payload))
         payload.extend(b"\0\0" + sym.encode() + b"\0")
     struct.pack_into("<5I", payload, d + idx*20, 0, 0, 0, name_rva, 0x1000 + iat)
-# Three-level resource tree (RT_STRING, block 1, en-US), with string ID 0
-# containing "Win". The offsets in directory entries are relative to its root.
+# Root has RT_DIALOG and RT_STRING. Each contains one numeric entry and
+# one language, followed by its data leaf.
 while len(payload) % 4:
     payload.append(0)
 resource = len(payload)
-for offset, key in [(0, 6), (24, 1), (48, 1033)]:
-    destination = offset + 24
-    if offset < 48:
-        destination |= 0x80000000
-    payload.extend(struct.pack("<IIHHHHII", 0, 0, 0, 0, 0, 1, key, destination))
-string_block = struct.pack("<H", 3) + "Win".encode("utf-16le") + bytes(30)
-payload.extend(struct.pack("<4I", 0x1000 + resource + 88, len(string_block), 0, 0))
-payload.extend(string_block)
+def directory(entries):
+    payload.extend(struct.pack("<IIHHHH", 0, 0, 0, 0, 0, len(entries)))
+    for key, destination in entries:
+        payload.extend(struct.pack("<II", key, destination))
+
+def utf16(text):
+    return text.encode("utf-16le") + b"\0\0"
+
+dialog = bytearray(struct.pack("<IIHhhhhHH", 0x10000000, 0, 1, 0, 0, 100, 60, 0, 0))
+dialog.extend(utf16("Win32 smoke"))
+dialog.extend(bytes(-len(dialog) % 4))
+dialog.extend(struct.pack("<IIhhhhHHH", 0x50010000, 0, 4, 8, 36, 16, 201, 0xffff, 0x80))
+dialog.extend(utf16("Click"))
+dialog.extend(b"\0\0")
+strings = struct.pack("<H", 3) + "Win".encode("utf-16le") + bytes(30)
+
+high = 0x80000000
+directory([(5, high | 32), (6, high | 80)])
+directory([(102, high | 56)])
+directory([(1033, 128)])
+directory([(1, high | 104)])
+directory([(1033, 144)])
+payload.extend(struct.pack("<4I", 0x1000 + resource + 160, len(dialog), 0, 0))
+payload.extend(struct.pack("<4I", 0x1000 + resource + 160 + len(dialog), len(strings), 0, 0))
+payload.extend(dialog)
+payload.extend(strings)
 size = len(payload)
 raw = pe.align(size, 512)
 header = pe.build_headers(0x8000000000, 0x1000, size, raw, 0, 0)

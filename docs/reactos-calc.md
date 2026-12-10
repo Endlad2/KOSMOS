@@ -70,7 +70,33 @@ and `CRTTEST.EXE finished with code 0`. The PE verifies pow, sqrt, modf,
 preservation of XMM6, both data imports, a dynamic symbol lookup, and both
 pointer and copy modes of LoadStringW.
 
-The original ReactOS Calc PE still has **80 unresolved imports** (113 before
-this milestone). The loader rejects it before its entry point. In particular,
-a dialog/control implementation with callbacks running in user mode and the
-remaining CRT startup functions are still required.
+## Booting the original Calculator
+
+No ReactOS executable or system DLL is included in this repository. For the
+tested fixture, extract `reactos/system32/calc.exe` from the official AMD64
+[ReactOS 0.4.17-dev-1438-g58fadb2 live CD](https://iso.reactos.org/livecd/reactos-livecd-0.4.17-dev-1438-g58fadb2-x64-msvc-win-dbg.7z).
+The EXE SHA-256 is `a929c8ec2f8f0ea049b5e3f25a49eb7954a0af64beb4ea5b2a15183d183ec104`.
+
+With the normal KOSMOS build dependencies available, run:
+
+```sh
+cargo run -p kosmos-win32 --example check_pe -- /path/to/calc.exe 102
+KOSMOS_IN_CONTAINER=1 python3 kosmos_build.py build uefi
+python3 tools/stage-reactos-calc.py /path/to/calc.exe
+qemu-system-x86_64 -m 256 -bios /path/to/OVMF_CODE.fd -serial stdio -net none \
+  -drive format=raw,file=build/kosmos-uefi.img,snapshot=on \
+  -drive format=raw,file=build/reactos-calc-data.img,snapshot=on
+```
+
+The check reports **140 static import entries, 0 missing** for the verified
+fixture. The UEFI test saw 487 relocations applied and the original standard
+Calculator dialog opened. Both physical-style PS/2 mouse clicks on the controls
+and QEMU key events for `7 * 8 =` displayed **56.**. The close button returned
+exit status 0. A separate PE launcher called `CreateProcessW` twice on the same
+image; each Calculator window accepted its close action and returned to the
+launcher without a reboot.
+
+This is not a full Windows implementation. The supported Win32 paths are those
+needed by the standard Calculator. Arbitrary external DLL loading, arbitrary
+keyboard layouts, modern themes/help integrations, the full Windows SEH model,
+and all alternative calculator modes are not claimed as tested.

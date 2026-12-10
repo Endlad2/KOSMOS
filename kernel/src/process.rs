@@ -48,7 +48,7 @@ pub struct Process {
     pub id: ProcessId,
     pub name: String,
     /// Pages mapped into user space, so they can be released on exit.
-    pages: Vec<u64>,
+    pages: Vec<(u64, u64)>,
 }
 
 /// Next process id.
@@ -78,17 +78,16 @@ impl Process {
                 unsafe { frames::free(frame) };
                 return None;
             }
-            self.pages.push(frame);
+            self.pages.push((virtual_address, frame));
         }
         Some(())
     }
 
     /// Release every page the process owns.
     fn release(&mut self) {
-        for frame in self.pages.drain(..) {
-            // SAFETY: the frames were allocated for this process and the
-            // address space is being torn down.
-            unsafe { frames::free(frame) };
+        for (page, frame) in self.pages.drain(..) {
+            // SAFETY: this process owns the mapping and is not running.
+            unsafe { paging::unmap_page(page); frames::free(frame); }
         }
     }
 }
@@ -113,32 +112,16 @@ impl KernelStack {
 
     pub fn allocate() -> Option<KernelStack> {
         let pages = Self::SIZE / PAGE_SIZE;
-        let base = frames::allocate_zeroed()?;
-        for index in 1..pages {
-            let frame = frames::allocate_zeroed()?;
-            // Map the next frame at the next virtual address, so the stack is a
-            // contiguous virtual range even if the frames are not contiguous in
-            // physical memory.
-            // SAFETY: the range is reserved for this stack.
-            unsafe {
-                paging::map_page(
-                    base + index * PAGE_SIZE,
-                    frame,
-                    paging::FLAG_PRESENT | paging::FLAG_WRITABLE,
-                );
-            }
-        }
+        // The kernel runs in the physical identity map. Mapping disjoint
+        // physical frames on top of it can overwrite allocator/page-table
+        // mappings. Own a contiguous physical range instead.
+        let base = frames::allocate_contiguous(pages as usize)?;
         Some(KernelStack { base, top: base + Self::SIZE, pages })
     }
 
     pub fn release(self) {
-        // SAFETY: the pages were allocated for this stack and it is not in use.
-        unsafe {
-            for index in 0..self.pages {
-                if let Some(frame) = paging::unmap_page(self.base + index * PAGE_SIZE) {
-                    frames::free(frame);
-                }
-            }
+        for index in 0..self.pages {
+            unsafe { frames::free(self.base + index * PAGE_SIZE); }
         }
     }
 }
@@ -209,7 +192,13 @@ pub fn run_image(name: &str, entry: u64, _image_base: u64, _image_size: u64) -> 
     //
     // `STACK_TOP - 40` holds the return address, which puts `rsp` where the
     // Windows convention says a function's caller leaves it.
-    let code = unsafe { usermode::enter(entry, STACK_TOP - 40) } as i32;
+    let code = unsafe {
+        let teb = init_teb(EXIT_TRAMPOLINE, STACK_TOP, STACK_TOP - STACK_SIZE);
+        let old = usermode::swap_teb(teb);
+        let result = usermode::enter(entry, STACK_TOP - 40);
+        usermode::swap_teb(old);
+        result
+    } as i32;
 
     kinfo!("process {} exited with code {code}", process.id);
     process.release();
@@ -217,10 +206,24 @@ pub fn run_image(name: &str, entry: u64, _image_base: u64, _image_size: u64) -> 
     code
 }
 
+/// Populate the x64 NT_TIB at a reserved offset in this context's trampoline
+/// page. This is the portion of the TEB used by CRT startup to identify the
+/// running stack; it does not pretend to provide a complete Windows TEB/PEB.
+pub(crate) unsafe fn init_teb(trampoline: u64, stack_top: u64, stack_base: u64) -> u64 {
+    let teb = trampoline + 0x100;
+    let fields = teb as *mut u64;
+    fields.write(u64::MAX); // ExceptionList sentinel on x64
+    fields.add(1).write(stack_top);
+    fields.add(2).write(stack_base);
+    fields.add(6).write(teb); // NT_TIB.Self
+    teb
+}
+
 /// Terminate the current process with `code`.
 ///
 /// Called from the `exit` system call.
 pub fn exit(code: i32) -> ! {
+    crate::callbacks::propagate_exit(code);
     // SAFETY: only reachable from a system call, which can only come from the
     // single user thread.
     unsafe { usermode::exit_to_kernel(code) }

@@ -134,6 +134,8 @@ pub struct Image {
     pub size_of_headers: u32,
     /// Machine type.
     pub machine: u16,
+    /// Portable Executable subsystem identifier.
+    pub subsystem: u16,
     /// Whether this is a PE32+ (64 bit) image.
     pub is_64: bool,
     /// Relative virtual address of the base relocation directory.
@@ -231,6 +233,7 @@ pub fn parse(data: &[u8]) -> Result<Image, PeError> {
         image_base,
         entry_point: u32_at(data, optional + 16)?,
         size_of_image: u32_at(data, optional + 56)?,
+        subsystem: u16_at(data, optional + 68)?,
         size_of_headers: u32_at(data, optional + 60)?,
         machine,
         is_64,

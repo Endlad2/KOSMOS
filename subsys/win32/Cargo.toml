@@ -11,6 +11,4 @@ kosmos-log.workspace = true
 kosmos-rtc.workspace = true
 kosmos-rtl.workspace = true
 kosmos-nt.workspace = true
-
-[dev-dependencies]
 kosmos-pe.workspace = true

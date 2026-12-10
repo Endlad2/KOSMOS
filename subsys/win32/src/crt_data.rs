@@ -73,3 +73,81 @@ mod tests {
         assert!(!initialise(&mut page[..24], 0x8000000000, "x"));
     }
 }
+
+/// Parse the argv spelling accepted by a Windows CRT. The program name is
+/// special: quotes delimit its path and backslashes are literal there.
+pub fn command_args(command: &str) -> alloc::vec::Vec<alloc::string::String> {
+    use alloc::string::String;
+    let mut args = alloc::vec::Vec::new();
+    let mut input = command.chars().peekable();
+    let space = |c: char| c == ' ' || c == '\t';
+    if input.peek().is_none() {
+        return args;
+    }
+    let mut quoted = false;
+    let mut program = String::new();
+    while let Some(c) = input.peek().copied() {
+        if space(c) && !quoted {
+            break;
+        }
+        input.next();
+        if c == '"' {
+            quoted = !quoted;
+        } else {
+            program.push(c);
+        }
+    }
+    args.push(program);
+    loop {
+        while input.peek().is_some_and(|&c| space(c)) {
+            input.next();
+        }
+        if input.peek().is_none() {
+            break;
+        }
+        quoted = false;
+        let mut arg = String::new();
+        while let Some(c) = input.peek().copied() {
+            if space(c) && !quoted {
+                break;
+            }
+            let mut slash = 0;
+            while input.peek() == Some(&'\\') {
+                slash += 1;
+                input.next();
+            }
+            if input.peek() == Some(&'"') {
+                input.next();
+                arg.extend(core::iter::repeat_n('\\', slash / 2));
+                if slash % 2 == 1 {
+                    arg.push('"');
+                } else if quoted && input.peek() == Some(&'"') {
+                    arg.push('"');
+                    input.next();
+                } else {
+                    quoted = !quoted;
+                }
+            } else {
+                arg.extend(core::iter::repeat_n('\\', slash));
+                if slash == 0 {
+                    arg.push(input.next().unwrap());
+                }
+            }
+        }
+        args.push(arg);
+    }
+    args
+}
+
+#[cfg(test)]
+mod argv_tests {
+    use super::command_args;
+    #[test]
+    fn quotes_and_escape_sequences() {
+        let a = command_args(r#""C:\Program Files\calc.exe" one "two words" "\"" """#);
+        assert_eq!(
+            a,
+            [r"C:\Program Files\calc.exe", "one", "two words", "\"", ""]
+        );
+    }
+}

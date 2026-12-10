@@ -51,6 +51,18 @@ pub struct FxState {
     tail: core::mem::MaybeUninit<[u8; 96]>,
 }
 
+impl FxState {
+    /// Reset the user's x87/SSE control words without changing XMM values.
+    pub fn reset_fp_env(&mut self) {
+        let ptr = self.prefix.as_mut_ptr().cast::<u8>();
+        unsafe {
+            ptr.cast::<u16>().write_unaligned(0x037f);
+            ptr.add(2).write_bytes(0,22);
+            ptr.add(24).cast::<u32>().write_unaligned(0x1f80);
+        }
+    }
+}
+
 const _: () = {
     assert!(core::mem::size_of::<FxState>() == 512);
     assert!(core::mem::offset_of!(FxState, xmm) == 160);
@@ -585,6 +597,13 @@ fn exception_name(vector: u64) -> Option<(&'static str, &'static str)> {
     }
 }
 
+type UserFaultHandler = fn(&mut InterruptFrame);
+static USER_FAULT_HANDLER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+pub fn install_user_fault_handler(handler: UserFaultHandler) {
+    USER_FAULT_HANDLER.store(handler as usize, Ordering::Release);
+}
+
 /// Called from `isr_common` with a pointer to the saved frame.
 ///
 /// # Safety
@@ -609,6 +628,14 @@ pub unsafe extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame, fx: *mut
         }
         0..=31 => {
             let (short, long) = exception_name(frame.vector).unwrap_or(("exception", ""));
+            if frame.cs & 3 == 3 && !matches!(frame.vector, 2 | 8 | 18) {
+                let handler = USER_FAULT_HANDLER.load(Ordering::Acquire);
+                if handler != 0 {
+                    let handler: UserFaultHandler = unsafe { core::mem::transmute(handler) };
+                    handler(frame);
+                    return;
+                }
+            }
             // The log line goes out first: it is what the crash dump will show,
             // and it has the register state a debugger needs.
             kosmos_log::write_args(format_args!(
