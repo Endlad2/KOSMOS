@@ -26,6 +26,8 @@ pub struct Export {
     /// to an integer is not allowed in a `static` initialiser, and this table
     /// has to be a `static` so that it needs no allocation at load time.
     pub function: *const (),
+    /// First four FP argument positions in bits 0..3, FP result in bit 4.
+    pub fp_abi: u8,
 }
 
 // SAFETY: the table is immutable and only ever read; the pointers are code
@@ -41,7 +43,15 @@ unsafe impl Sync for Export {}
 #[macro_export]
 macro_rules! export {
     ($name:literal, $function:path) => {
-        $crate::module::Export { name: $name, function: $function as *const () }
+        $crate::module::Export { name: $name, function: $function as *const (), fp_abi: 0 }
+    };
+}
+
+/// Export a function accepting or returning scalar floating-point values.
+#[macro_export]
+macro_rules! fp_export {
+    ($name:literal, $function:path, $abi:expr) => {
+        $crate::module::Export { name: $name, function: $function as *const (), fp_abi: $abi }
     };
 }
 
@@ -94,7 +104,7 @@ fn same_module(left: &str, right: &str) -> bool {
 /// Drop a trailing `.dll`, so `kernel32` and `KERNEL32.dll` are the same module.
 fn strip_suffix(name: &str) -> &str {
     let name = name.trim();
-    if name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".dll") {
+    if name.len() > 4 && name.get(name.len() - 4..).is_some_and(|s| s.eq_ignore_ascii_case(".dll")) {
         &name[..name.len() - 4]
     } else {
         name

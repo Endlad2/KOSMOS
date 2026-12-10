@@ -6,6 +6,7 @@ license.workspace = true
 description = "The KOSMOS Win32 subsystem: kernel32, ntdll and the DLL registry"
 
 [dependencies]
+libm = "0.2.15"
 kosmos-log.workspace = true
 kosmos-rtc.workspace = true
 kosmos-rtl.workspace = true

@@ -7,7 +7,7 @@
 //! Adding a function to the Win32 API means adding one line here and one
 //! `extern "win64"` function in the corresponding module.
 
-use crate::export;
+use crate::{export, fp_export};
 use crate::module::Export;
 
 /// `kernel32.dll` exports.
@@ -52,6 +52,11 @@ static KERNEL32: &[Export] = &[
     export!("GetLocalTime", crate::kernel32::GetLocalTime),
     export!("GetModuleFileNameW", crate::kernel32::GetModuleFileNameW),
     export!("OutputDebugStringW", crate::kernel32::OutputDebugStringW),
+    export!("GetModuleHandleA", crate::loader_api::GetModuleHandleA),
+    export!("GetModuleHandleW", crate::loader_api::GetModuleHandleW),
+    export!("LoadLibraryW", crate::loader_api::LoadLibraryW),
+    export!("FreeLibrary", crate::loader_api::FreeLibrary),
+    export!("GetProcAddress", crate::loader_api::GetProcAddress),
     // Strings.
     export!("lstrlenW", crate::kernel32::lstrlenW),
     export!("lstrcpyW", crate::kernel32::lstrcpyW),
@@ -145,6 +150,32 @@ static MSVCRT: &[Export] = &[
     export!("wcscmp", crate::msvcrt::c_wcscmp),
     export!("abort", crate::msvcrt::abort),
     export!("exit", crate::msvcrt::exit),
+    export!("malloc", crate::msvcrt::c_malloc),
+    export!("free", crate::msvcrt::c_free),
+    export!("_strdup", crate::msvcrt::c_strdup),
+    export!("_strupr", crate::msvcrt::c_strupr),
+    export!("_wcsicmp", crate::msvcrt::c_wcsicmp),
+    export!("wcschr", crate::msvcrt::c_wcschr),
+    fp_export!("acos", crate::msvcrt::c_acos, 0x11),
+    fp_export!("asin", crate::msvcrt::c_asin, 0x11),
+    fp_export!("atan", crate::msvcrt::c_atan, 0x11),
+    fp_export!("ceil", crate::msvcrt::c_ceil, 0x11),
+    fp_export!("cos", crate::msvcrt::c_cos, 0x11),
+    fp_export!("cosh", crate::msvcrt::c_cosh, 0x11),
+    fp_export!("exp", crate::msvcrt::c_exp, 0x11),
+    fp_export!("fabs", crate::msvcrt::c_fabs, 0x11),
+    fp_export!("log", crate::msvcrt::c_log, 0x11),
+    fp_export!("log10", crate::msvcrt::c_log10, 0x11),
+    fp_export!("sin", crate::msvcrt::c_sin, 0x11),
+    fp_export!("sinh", crate::msvcrt::c_sinh, 0x11),
+    fp_export!("sqrt", crate::msvcrt::c_sqrt, 0x11),
+    fp_export!("tan", crate::msvcrt::c_tan, 0x11),
+    fp_export!("tanh", crate::msvcrt::c_tanh, 0x11),
+    fp_export!("fmod", crate::msvcrt::c_fmod, 0x13),
+    fp_export!("pow", crate::msvcrt::c_pow, 0x13),
+    fp_export!("modf", crate::msvcrt::c_modf, 0x11),
+    fp_export!("_isnan", crate::msvcrt::c_isnan, 0x01),
+    fp_export!("_finite", crate::msvcrt::c_finite, 0x01),
 ];
 
 /// `user32.dll` exports.
@@ -178,7 +209,8 @@ static USER32: &[Export] = &[
     export!("SetCursorPos", crate::user32::SetCursorPos),
     export!("LoadCursorW", crate::user32::LoadCursorW),
     export!("SetCursor", crate::user32::SetCursor),
-    export!("GetModuleHandleW", crate::user32::GetModuleHandleW),
+    export!("GetModuleHandleW", crate::loader_api::GetModuleHandleW),
+    export!("LoadStringW", crate::loader_api::LoadStringW),
     export!("MessageBoxW", crate::user32::MessageBoxW),
     // Painting helpers that take a rectangle.  These live in user32 on Windows,
     // not gdi32, and a program's import table says so - which is how this was

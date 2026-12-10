@@ -833,13 +833,6 @@ pub extern "win64" fn SetCursor(_cursor: LPVOID) -> LPVOID {
     1 as LPVOID
 }
 
-/// `GetModuleHandleW`.
-#[no_mangle]
-pub extern "win64" fn GetModuleHandleW(_name: LPCWSTR) -> HINSTANCE {
-    // One module per process so far; the value is only ever passed back.
-    0x0040_0000 as HINSTANCE
-}
-
 /// `MessageBoxW`.
 ///
 /// Drawn as a centred panel and dismissed by a click, because a modal dialog

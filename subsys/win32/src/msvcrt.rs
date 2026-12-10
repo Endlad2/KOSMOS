@@ -154,3 +154,163 @@ pub extern "win64" fn abort() -> ! {
 pub extern "win64" fn exit(code: i32) -> ! {
     with_host(|host| host.exit_process(code))
 }
+
+// Host-side tests use ordinary Rust allocations. At the ring-3 boundary, any
+// pointer we dereference must refer to a mapped user buffer.
+fn crt_buffer(address: usize, length: usize) -> bool {
+    #[cfg(target_os = "none")]
+    { with_host(|host| host.user_buffer(address, length)) }
+    #[cfg(not(target_os = "none"))]
+    { let _ = length; address != 0 }
+}
+
+fn crt_byte_len(text: *const u8) -> Option<usize> {
+    for index in 0.. {
+        let address = (text as usize).checked_add(index)?;
+        if !crt_buffer(address, 1) { return None; }
+        if unsafe { *(address as *const u8) } == 0 { return Some(index); }
+    }
+    None
+}
+
+/// CRT allocation is backed by the same user heap as the Win32 base API.
+pub extern "win64" fn c_malloc(bytes: usize) -> LPVOID {
+    crate::kernel32::HeapAlloc(crate::kernel32::GetProcessHeap(), 0, bytes.max(1))
+}
+
+pub extern "win64" fn c_free(block: LPVOID) {
+    if block as usize >= 8 {
+        crate::kernel32::HeapFree(crate::kernel32::GetProcessHeap(), 0, block);
+    }
+}
+
+pub extern "win64" fn c_strdup(text: *const u8) -> *mut u8 {
+    let Some(count) = crt_byte_len(text).and_then(|length| length.checked_add(1)) else {
+        return core::ptr::null_mut();
+    };
+    let copy = c_malloc(count).cast::<u8>();
+    if !copy.is_null() {
+        unsafe { core::ptr::copy_nonoverlapping(text, copy, count) };
+    }
+    copy
+}
+
+/// In the CRT default C locale, only ASCII letters are case-converted.
+pub extern "win64" fn c_strupr(text: *mut u8) -> *mut u8 {
+    let Some(length) = crt_byte_len(text) else { return core::ptr::null_mut(); };
+    for index in 0..length {
+        unsafe { *text.add(index) = (*text.add(index)).to_ascii_uppercase() };
+    }
+    text
+}
+
+pub extern "win64" fn c_wcsicmp(left: LPCWSTR, right: LPCWSTR) -> i32 {
+    fn lower(unit: u16) -> i32 {
+        if (65..=90).contains(&unit) {
+            i32::from(unit) + 32
+        } else {
+            i32::from(unit)
+        }
+    }
+    if left.is_null() || right.is_null() {
+        return 0;
+    }
+    for (a, b) in (left as usize..).step_by(2).zip((right as usize..).step_by(2)) {
+        if !crt_buffer(a, 2) || !crt_buffer(b, 2) { return 0; }
+        let a = lower(unsafe { (a as LPCWSTR).read_unaligned() });
+        let b = lower(unsafe { (b as LPCWSTR).read_unaligned() });
+        if a != b || a == 0 {
+            return a - b;
+        }
+    }
+    unreachable!()
+}
+
+pub extern "win64" fn c_wcschr(text: LPCWSTR, target: WCHAR) -> LPCWSTR {
+    if text.is_null() {
+        return core::ptr::null();
+    }
+    for at in (text as usize..).step_by(2) {
+        if !crt_buffer(at, 2) { break; }
+        let p = at as LPCWSTR;
+        let unit = unsafe { p.read_unaligned() };
+        if unit == target {
+            return p;
+        }
+        if unit == 0 {
+            break;
+        }
+    }
+    core::ptr::null()
+}
+
+// x86_64-unknown-none uses the soft-float ABI even for extern "win64".
+// Spell out the bit transport, so the kernel's ABI and libm never depend on
+// native XMM parameters. The x64 thunk bridge handles the actual Win64 ABI.
+macro_rules! math_exports {
+    ($($name:ident => $implementation:ident),* $(,)?) => {$(
+        pub extern "win64" fn $name(x: u64) -> u64 {
+            libm::$implementation(f64::from_bits(x)).to_bits()
+        }
+    )*};
+}
+
+math_exports!(
+    c_acos => acos, c_asin => asin, c_atan => atan, c_ceil => ceil,
+    c_cos => cos, c_cosh => cosh, c_exp => exp, c_fabs => fabs,
+    c_log => log, c_log10 => log10, c_sin => sin, c_sinh => sinh,
+    c_sqrt => sqrt, c_tan => tan, c_tanh => tanh,
+);
+
+pub extern "win64" fn c_fmod(x: u64, y: u64) -> u64 {
+    libm::fmod(f64::from_bits(x), f64::from_bits(y)).to_bits()
+}
+
+pub extern "win64" fn c_pow(x: u64, y: u64) -> u64 {
+    libm::pow(f64::from_bits(x), f64::from_bits(y)).to_bits()
+}
+
+pub extern "win64" fn c_modf(x: u64, integer: *mut f64) -> u64 {
+    let (fraction, whole) = libm::modf(f64::from_bits(x));
+    if crt_buffer(integer as usize, core::mem::size_of::<f64>()) {
+        unsafe { integer.write_unaligned(whole) };
+    }
+    fraction.to_bits()
+}
+
+pub extern "win64" fn c_isnan(x: u64) -> i32 {
+    f64::from_bits(x).is_nan().into()
+}
+
+pub extern "win64" fn c_finite(x: u64) -> i32 {
+    f64::from_bits(x).is_finite().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c_locale_string_functions() {
+        let lower = [97, 98, 0x401, 0];
+        let upper = [65, 66, 0x401, 0];
+        assert_eq!(c_wcsicmp(lower.as_ptr(), upper.as_ptr()), 0);
+        assert_eq!(c_wcschr(lower.as_ptr(), 0x401), lower[2..].as_ptr());
+        assert_eq!(c_wcschr(lower.as_ptr(), 0), lower[3..].as_ptr());
+        assert!(c_wcschr(lower.as_ptr(), 120).is_null());
+        let mut ascii = *b"aZ\xffz\0";
+        assert_eq!(c_strupr(ascii.as_mut_ptr()), ascii.as_mut_ptr());
+        assert_eq!(&ascii, b"AZ\xffZ\0");
+    }
+
+    #[test]
+    fn math_abi_wrappers() {
+        assert_eq!(c_sqrt(81.0f64.to_bits()), 9.0f64.to_bits());
+        assert_eq!(c_pow(2.0f64.to_bits(), 5.0f64.to_bits()), 32.0f64.to_bits());
+        let mut whole = 0.0;
+        assert_eq!(c_modf((-3.625f64).to_bits(), &mut whole), (-0.625f64).to_bits());
+        assert_eq!(whole, -3.0);
+        assert_eq!(c_isnan(c_sqrt((-1.0f64).to_bits())), 1);
+        assert_eq!(c_finite(f64::INFINITY.to_bits()), 0);
+    }
+}

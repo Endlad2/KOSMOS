@@ -54,6 +54,7 @@ pub struct Thunk {
     pub module: &'static str,
     /// Address of the implementation in the kernel.
     pub address: u64,
+    pub fp_abi: u8,
 }
 
 /// Every function, indexed by id.
@@ -76,6 +77,7 @@ pub fn build() {
                 name: export.name,
                 module,
                 address: export.function as usize as u64,
+                fp_abi: export.fp_abi,
             });
             id += 1;
         }
@@ -119,14 +121,20 @@ pub fn count() -> usize {
 /// The function is called with the Windows convention, on the frame the user
 /// program built: the four register arguments are taken from the interrupt
 /// frame, the rest from the user stack.
-pub fn dispatch(frame: &mut crate::arch::cpu::idt::InterruptFrame) -> u64 {
+pub fn dispatch(
+    frame: &crate::arch::cpu::idt::InterruptFrame,
+    fx: &mut crate::arch::cpu::idt::FxState,
+) -> u64 {
     let Some(function) = by_id(frame.rax) else {
         kwarn!("win32: no function with id {:#x}", frame.rax);
         return 0;
     };
-    // SAFETY: the function is one of the exported Win32 implementations, and the
-    // system call entry validated the user stack before dispatching.
-    unsafe { crate::arch::cpu::win64::call(function.address, frame) }
+    use crate::arch::cpu::win64;
+    if frame.cs & 3 != 3 || crate::syscall::user_pointer(frame.rsp, win64::STACK_FRAME_BYTES).is_none() {
+        return 0;
+    }
+    // SAFETY: the export is a Win64 implementation and the copied stack range is mapped.
+    unsafe { win64::call(function.address, frame, fx, function.fp_abi) }
 }
 
 /// Compare module names the way Windows does: case insensitively, ignoring a
@@ -137,7 +145,7 @@ pub fn same_module(left: &str, right: &str) -> bool {
 
 fn strip_suffix(name: &str) -> &str {
     let name = name.trim();
-    if name.len() > 4 && name[name.len() - 4..].eq_ignore_ascii_case(".dll") {
+    if name.len() > 4 && name.get(name.len() - 4..).is_some_and(|s| s.eq_ignore_ascii_case(".dll")) {
         &name[..name.len() - 4]
     } else {
         name

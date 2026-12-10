@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 
 use kosmos_log::{kdebug, kerror, kinfo, kwarn};
 use kosmos_pe::{ImportName, PeError};
+use kosmos_win32::crt_data;
 
 use crate::memory::frames;
 use crate::memory::paging::{self, PAGE_SIZE};
@@ -37,7 +38,15 @@ const IMAGE_STRIDE: u64 = 2 * 1024 * 1024;
 const MAX_IMAGES: usize = 16;
 
 /// Where each loaded image ended up, so imports can be resolved across them.
-static mut LOADED: Vec<(String, u64, u64)> = Vec::new();
+struct Mapping {
+    base: u64,
+    frames: Vec<u64>,
+    name: String,
+    file: Vec<u8>,
+    parsed: kosmos_pe::Image,
+}
+
+static mut LOADED: Vec<Mapping> = Vec::new();
 
 /// Result of loading an image.
 pub struct LoadedImage {
@@ -109,9 +118,9 @@ pub fn map_at(
 ///
 /// The image is mapped at the next free slot in user space and its imports are
 /// bound against the Win32 subsystem.
-pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
+pub fn load(image: Vec<u8>, name: &str, command_line: &str) -> Result<LoadedImage, PeError> {
     kdebug!("pe: parsing {} bytes", image.len());
-    let parsed = kosmos_pe::parse(image)?;
+    let parsed = kosmos_pe::parse(&image)?;
     kdebug!("pe: parsed, image size {:#x}", parsed.size_of_image);
     if parsed.machine != kosmos_pe::MACHINE_AMD64 {
         kerror!("image is for machine {:#x}, not x86-64", parsed.machine);
@@ -120,8 +129,11 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
 
     // Report all absent dependencies in one run and reject before mapping.
     let mut missing = 0usize;
-    kosmos_pe::for_each_import(image, &parsed, |module, name, _| {
-        if resolve_import(module, name).is_none() {
+    let mut needs_crt_data = false;
+    kosmos_pe::for_each_import(&image, &parsed, |module, name, _| {
+        if name.as_str().and_then(|symbol| crt_data::Export::from_import(module, symbol)).is_some() {
+            needs_crt_data = true;
+        } else if resolve_import(module, name).is_none() {
             missing += 1;
         }
         Ok(())
@@ -147,26 +159,32 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
     // outside user space, or another image already occupies it - fall back to
     // the next free slot and relocate.
     let preferred = parsed.image_base;
-    let occupied = |base: u64| {
-        loaded.iter().any(|(_, start, length)| base < start + length && *start < base + size)
+    let pages = size.div_ceil(PAGE_SIZE) + u64::from(needs_crt_data);
+    let extent = pages * PAGE_SIZE;
+    let available = |base: u64| {
+        base % PAGE_SIZE == 0
+            && base >= process::IMAGE_BASE
+            && base.checked_add(extent).is_some_and(|end| end <= crate::syscall::USER_MAX)
+            && (0..pages).all(|offset| paging::translate(base + offset * PAGE_SIZE).is_none())
     };
-    let mut base = if preferred >= crate::process::IMAGE_BASE
-        && preferred < crate::syscall::USER_MAX
-        && !occupied(preferred)
+    let base = if available(preferred)
     {
         preferred
     } else {
         let mut candidate = process::IMAGE_BASE;
-        while occupied(candidate) {
+        let last = process::IMAGE_BASE + (MAX_IMAGES as u64 - 1) * IMAGE_STRIDE;
+        while candidate <= last && !available(candidate) {
             candidate += IMAGE_STRIDE;
+        }
+        if candidate > last {
+            return Err(PeError::TooLarge);
         }
         candidate
     };
-    let _ = &mut base;
 
     // Map the image, then relocate it: the address it was linked for and the
     // address it got are not always the same.
-    let mapped = match map_at(image, &parsed, base) {
+    let mut mapped = match map_at(&image, &parsed, base) {
         Ok(mapped) => mapped,
         Err(error) => return Err(error),
     };
@@ -175,7 +193,7 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
     // space, which is the one the image will run in.
     let memory = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, size as usize) };
 
-    let relocations = match kosmos_pe::apply_relocations(image, &parsed, memory, base) {
+    let relocations = match kosmos_pe::apply_relocations(&image, &parsed, memory, base) {
         Ok(count) => count,
         Err(error) => {
             release(base, &mapped);
@@ -183,7 +201,32 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
         }
     };
 
-    let imports = match kosmos_pe::resolve_imports(image, &parsed, memory, base, |module, name| {
+    let crt_base = base + size.div_ceil(PAGE_SIZE) * PAGE_SIZE;
+    if needs_crt_data {
+        let Some(frame) = frames::allocate_zeroed() else {
+            release(base, &mapped);
+            return Err(PeError::TooLarge);
+        };
+        // This was checked along with the image pages above.
+        if !unsafe { paging::map_page(crt_base, frame,
+            paging::FLAG_PRESENT | paging::FLAG_WRITABLE | paging::FLAG_USER) }
+        {
+            unsafe { frames::free(frame) };
+            release(base, &mapped);
+            return Err(PeError::TooLarge);
+        }
+        mapped.push(frame);
+        let data = unsafe { core::slice::from_raw_parts_mut(crt_base as *mut u8, PAGE_SIZE as usize) };
+        if !crt_data::initialise(data, crt_base, command_line) {
+            release(base, &mapped);
+            return Err(PeError::TooLarge);
+        }
+    }
+
+    let imports = match kosmos_pe::resolve_imports(&image, &parsed, memory, base, |module, name| {
+        if let Some(data) = name.as_str().and_then(|symbol| crt_data::Export::from_import(module, symbol)) {
+            return Some(crt_base + data.offset() as u64);
+        }
         resolve_import(module, name)
     }) {
         Ok(count) => count,
@@ -193,12 +236,12 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
         }
     };
 
+    let entry = base + u64::from(parsed.entry_point);
     // SAFETY: single threaded loader. Record only complete mappings.
     unsafe {
-        (*core::ptr::addr_of_mut!(LOADED)).push((String::from("image"), base, size));
+        (*core::ptr::addr_of_mut!(LOADED)).push(Mapping { base, frames: mapped, name: String::from(name), file: image, parsed });
     }
 
-    let entry = base + u64::from(parsed.entry_point);
     kinfo!(
         "loaded PE image: base {base:#x}, entry {entry:#x}, {size} bytes, \
          {imports} imports, {relocations} relocations"
@@ -228,14 +271,37 @@ fn resolve_import(module: &str, name: ImportName<'_>) -> Option<u64> {
     }
 }
 
-/// Forget an image, so its address range can be reused.
-///
-/// The pages themselves are unmapped by the caller: the loader maps them, but
-/// the process owns them, and a program that exits takes its memory with it.
+/// The current program, or a program whose file name matches.
+pub fn module_base(name: Option<&str>) -> Option<u64> {
+    let loaded = unsafe { &*core::ptr::addr_of!(LOADED) };
+    match name {
+        None => loaded.last().map(|mapping| mapping.base),
+        Some(name) => loaded.iter().rev()
+            .find(|mapping| crate::thunks::same_module(mapping.name.rsplit(['\\', '/']).next().unwrap_or(&mapping.name), name))
+            .map(|mapping| mapping.base),
+    }
+}
+
+/// Find a string resource inside a mapped PE image.
+pub fn string_resource(base: u64, id: u16) -> Option<(u64, Vec<u16>)> {
+    let loaded = unsafe { &*core::ptr::addr_of!(LOADED) };
+    let mapping = loaded.iter().find(|mapping| mapping.base == base)?;
+    // Win32 bundles 16 Pascal-style UTF-16 strings into each RT_STRING node.
+    let (rva, block) = kosmos_pe::resource_with_rva(
+        &mapping.file, &mapping.parsed, 6, id / 16 + 1, 1033,
+    ).ok()??;
+    let (offset, units) = kosmos_win32::resources::string_in_block(block, usize::from(id % 16))?;
+    Some((base + u64::from(rva) + offset as u64, units))
+}
+
+/// Release the image and its CRT data after the program exits.
 pub fn unload(base: u64) {
     // SAFETY: single threaded loader.
     let loaded = unsafe { &mut *core::ptr::addr_of_mut!(LOADED) };
-    loaded.retain(|(_, start, _)| *start != base);
+    if let Some(index) = loaded.iter().position(|mapping| mapping.base == base) {
+        let mapping = loaded.swap_remove(index);
+        release(base, &mapping.frames);
+    }
 }
 
 /// Free the frames backing a partially loaded image.

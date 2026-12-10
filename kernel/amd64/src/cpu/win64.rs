@@ -19,7 +19,7 @@
 //! the kernel, at ring 0, with no way to recover.  Building the frame on the
 //! kernel stack costs eight word copies and removes that whole class of problem.
 
-use super::idt::InterruptFrame;
+use super::idt::{FxState, InterruptFrame};
 
 /// Number of stack arguments copied.
 ///
@@ -28,6 +28,9 @@ use super::idt::InterruptFrame;
 /// subsystem takes seven or fewer; the slack is there so that adding an
 /// eight-argument function later does not silently read garbage.
 pub const STACK_ARGS: usize = 8;
+
+/// Return address, shadow space and stack arguments read by the bridge.
+pub const STACK_FRAME_BYTES: usize = 40 + 8 * STACK_ARGS;
 
 /// Call `function` with the arguments a Win32 caller left in `frame`.
 ///
@@ -40,7 +43,7 @@ pub const STACK_ARGS: usize = 8;
 /// arguments the caller supplied.  The user stack must be mapped and readable
 /// for at least [`STACK_ARGS`] words past the return address - which the system
 /// call entry guarantees by validating the stack pointer before dispatching.
-pub unsafe fn call(function: u64, frame: &InterruptFrame) -> u64 {
+pub unsafe fn call(function: u64, frame: &InterruptFrame, fx: &mut FxState, fp_abi: u8) -> u64 {
     raw_call(
         function,
         frame.rcx,
@@ -48,6 +51,8 @@ pub unsafe fn call(function: u64, frame: &InterruptFrame) -> u64 {
         frame.r8,
         frame.r9,
         frame.rsp,
+        fx.xmm.as_mut_ptr(),
+        u64::from(fp_abi),
     )
 }
 
@@ -102,6 +107,20 @@ kosmos_win64_call:
     dec  ecx
     jnz  1b
 
+    # The seventh argument points to the saved user's XMM slots. The
+    # eighth is a mask describing which arguments are FP. Translate those
+    # to integer bits for the soft-float Rust kernel ABI.
+    mov rbx, [rbp + 16]
+    mov eax, [rbp + 24]
+    test al, 1
+    cmovnz r12, [rbx]
+    test al, 2
+    cmovnz r13, [rbx + 16]
+    test al, 4
+    cmovnz r14, [rbx + 32]
+    test al, 8
+    cmovnz r15, [rbx + 48]
+
     # Load the register arguments and call.
     mov  rcx, r12
     mov  rdx, r13
@@ -109,7 +128,12 @@ kosmos_win64_call:
     mov  r9,  r15
     call r10
 
-    # The result is in rax; unwind our frame and return it.
+    # Publish a floating-point return value in the saved XMM0 slot.
+    # Integer return values continue to use RAX.
+    test byte ptr [rbp + 24], 16
+    jz 2f
+    mov [rbx], rax
+2:
     lea  rsp, [rbp - 40]
     pop  r15
     pop  r14
@@ -124,5 +148,5 @@ kosmos_win64_call:
 extern "sysv64" {
     /// The assembly above.
     #[link_name = "kosmos_win64_call"]
-    fn raw_call(function: u64, a0: u64, a1: u64, a2: u64, a3: u64, user_stack: u64) -> u64;
+    fn raw_call(function: u64, a0: u64, a1: u64, a2: u64, a3: u64, user_stack: u64, xmm: *mut [u8; 16], fp_abi: u64) -> u64;
 }

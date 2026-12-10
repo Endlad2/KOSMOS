@@ -82,7 +82,7 @@ pub unsafe extern "sysv64" fn _start(boot_info: *const BootInfo) -> ! {
         "or {tmp}, {sse}",
         "mov cr4, {tmp}",
         tmp = out(reg) _,
-        clear_em = in(reg) !4u64,
+        clear_em = in(reg) !12u64, // clear EM and TS
         sse = in(reg) 0x600u64,
         options(nostack),
     );

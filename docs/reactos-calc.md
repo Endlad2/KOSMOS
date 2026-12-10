@@ -35,3 +35,42 @@ USER32 dialog.
    through the user-mode boundary.
 4. Verify the unchanged EXE in QEMU from `cmd.exe`: an interactive window,
    mouse and keyboard both producing 56 for 7 × 8, clean close and relaunch.
+
+## CRT and resource milestone
+
+The AMD64 interrupt path now preserves x87/SSE state. Win64 exports carrying
+scalar doubles translate XMM arguments and results explicitly because the KOSMOS
+Rust kernel is built with a soft-float ABI. The CRT's wide command-line and
+initial-environment imports bind to per-image data pages, not callable thunks.
+The initial environment is an empty, terminated array. The executable loader
+releases those pages (and the image) on exit.
+
+KOSMOS also resolves module handles, looks up named exports from already mapped
+system DLLs and reads RT_STRING resources from mapped EXEs. Arbitrary dynamic
+DLLs (and their initialization) and ordinal exports are not implemented.
+
+To generate the terminal smoke test (requires GNU as and objcopy):
+
+```sh
+python3 tools/build-crt-smoke.py /tmp/crttest.exe
+python3 kosmos_build.py build uefi
+python3 - <<'PY'
+from pathlib import Path
+import kosmos_build as b
+b.build_dlls()
+image = b.build_data_disk(shell="CRTTEST.EXE", name="crt-smoke.img",
+                          extra="nomenu loglevel=debug", menu_timeout=0)
+b.mcopy(image, Path("/tmp/crttest.exe"), "KOSMOS/SYSTEM32/CRTTEST.EXE")
+PY
+```
+
+Boot `build/kosmos-uefi.img` via OVMF with `build/crt-smoke.img` as the second
+IDE disk and capture serial output. Expected: `CRT FP + data imports + resources OK`
+and `CRTTEST.EXE finished with code 0`. The PE verifies pow, sqrt, modf,
+preservation of XMM6, both data imports, a dynamic symbol lookup, and both
+pointer and copy modes of LoadStringW.
+
+The original ReactOS Calc PE still has **80 unresolved imports** (113 before
+this milestone). The loader rejects it before its entry point. In particular,
+a dialog/control implementation with callbacks running in user mode and the
+remaining CRT startup functions are still required.

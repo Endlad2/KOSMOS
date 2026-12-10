@@ -71,7 +71,7 @@ pub fn console() -> Option<&'static fb::FramebufferConsole> {
 ///
 /// The architecture crate owns the trap, the portable kernel owns the policy:
 /// this is the one line that connects them.
-pub fn install_syscall_handler(handler: fn(&mut cpu::idt::InterruptFrame)) {
+pub fn install_syscall_handler(handler: cpu::syscall::Handler) {
     cpu::syscall::install(handler);
 }
 

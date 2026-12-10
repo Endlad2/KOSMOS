@@ -60,7 +60,7 @@ THUNK_SUFFIX = b"\xCD\x80\xC3"
 # `mov eax, 1; ret` - what DllMain returns when the loader calls it.
 DLLMAIN = b"\xB8\x01\x00\x00\x00\xC3"
 
-EXPORT_PATTERN = re.compile(r'export!\(\s*"([^"]+)"\s*,\s*([^)]+)\)')
+EXPORT_PATTERN = re.compile(r'(?:fp_)?export!\(\s*"([^"]+)"\s*,\s*([^)]+)\)')
 MODULE_PATTERN = re.compile(r'static\s+([A-Z0-9_]+)\s*:\s*&\[Export\]\s*=\s*&\[(.*?)\n\];', re.S)
 TABLE_PATTERN = re.compile(r'\(\s*"([^"]+)"\s*,\s*([A-Z0-9_]+)\s*\)')
 

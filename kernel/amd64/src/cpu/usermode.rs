@@ -49,6 +49,15 @@ kosmos_user_enter:
     // which is exactly what a scheduler does - break that: the one that exits
     // first pops the depth that belongs to the other, and restores a stack it was
     // never on.  One pointer per thread cannot get this wrong.
+    # Save the kernel's own FP state across the non-local exit. A fresh
+    # user entry must not inherit register contents from the kernel or parent.
+    mov r11, rsp
+    and rsp, -16
+    sub rsp, 528
+    mov [rsp + 512], r11
+    fxsave64 [rsp]
+    fxrstor64 [rip + kosmos_initial_fx]
+
     mov rdx, [rip + kosmos_saved_rsp]
     mov [rdx], rsp
 
@@ -76,6 +85,8 @@ kosmos_user_exit:
     mov rax, rdi
     mov rdx, [rip + kosmos_saved_rsp]
     mov rsp, [rdx]
+    fxrstor64 [rsp]
+    mov rsp, [rsp + 512]
 
     // Restore the caller's callee-saved registers, in reverse order.
     pop r15
@@ -95,9 +106,21 @@ kosmos_user_exit:
 // Where the running thread's saved kernel stack pointer lives.  A pointer to a
 // field in the thread record, updated on every switch; the assembly above
 // dereferences it rather than addressing a fixed global.
+    .pushsection .data
+    .p2align 3
 .global kosmos_saved_rsp
 kosmos_saved_rsp:
     .quad 0
+    .popsection
+
+    .pushsection .rodata
+    .p2align 4
+kosmos_initial_fx:
+    .short 0x037f
+    .zero 22
+    .long 0x1f80
+    .zero 484
+    .popsection
 
 "#
 );
@@ -108,7 +131,7 @@ extern "C" {
     /// The assembly routine saves the kernel stack pointer before the `iretq`,
     /// and `kosmos_user_exit` restores it, so this really does return.
     #[link_name = "kosmos_user_enter"]
-    fn kosmos_user_enter(entry: u64, stack_top: u64) -> u64;
+    fn kosmos_user_enter(entry: u64, stack_top: u64, unused: u64, argument: u64) -> u64;
     /// Return from ring 3 to the kernel frame saved by [`enter`].
     fn kosmos_user_exit(code: u64);
 }
@@ -136,16 +159,7 @@ pub unsafe fn enter(entry: u64, stack_top: u64) -> u64 {
 pub unsafe fn enter_with(entry: u64, stack_top: u64, argument: u64) -> u64 {
     // SAFETY: the assembly routine saves the kernel stack and iretqs into the
     // user entry point.
-    let code: u64;
-    core::arch::asm!(
-        "call {enter}",
-        enter = in(reg) kosmos_user_enter as usize,
-        in("rdi") entry,
-        in("rsi") stack_top,
-        in("rcx") argument,
-        lateout("rax") code,
-    );
-    code
+    kosmos_user_enter(entry, stack_top, 0, argument)
 }
 
 /// Leave ring 3 and return to the kernel, carrying `code`.
@@ -194,7 +208,7 @@ pub unsafe fn enter_nested(entry: u64, stack_top: u64, kernel_stack_top: u64) ->
     set_saved_rsp(&mut saved);
 
     gdt::set_kernel_stack(kernel_stack_top);
-    let code = kosmos_user_enter(entry, stack_top);
+    let code = kosmos_user_enter(entry, stack_top, 0, 0);
 
     // SAFETY: restoring what was there before.
     set_saved_rsp(previous_slot);

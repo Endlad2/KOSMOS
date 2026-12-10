@@ -270,4 +270,12 @@ pub trait Host {
     /// supervisor-only address, so handing out pointers from it faults the
     /// moment the program touches its allocation.
     fn map_user_memory(&mut self, size: usize) -> Option<u64>;
+
+    /// Base of the current executable or an already mapped image.
+    fn module_base(&self, name: Option<&str>) -> Option<u64>;
+    fn is_system_module(&self, base: u64) -> bool;
+    fn module_proc(&self, base: u64, name: &str) -> Option<u64>;
+    fn string_resource(&self, base: u64, id: u16) -> Option<(u64, Vec<u16>)>;
+    /// Check that the entire buffer is accessible to the calling program.
+    fn user_buffer(&self, address: usize, length: usize) -> bool;
 }

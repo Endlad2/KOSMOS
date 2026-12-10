@@ -12,13 +12,13 @@
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::idt::InterruptFrame;
+use super::idt::{FxState, InterruptFrame};
 
 /// Interrupt vector used for system calls.
 pub const VECTOR: u64 = 0x80;
 
 /// Signature of the handler the kernel installs.
-pub type Handler = fn(&mut InterruptFrame);
+pub type Handler = fn(&mut InterruptFrame, &mut FxState);
 
 /// The installed handler, or zero when none has been installed yet.
 static HANDLER: AtomicUsize = AtomicUsize::new(0);
@@ -29,7 +29,7 @@ pub fn install(handler: Handler) {
 }
 
 /// Called from the interrupt dispatcher for [`VECTOR`].
-pub fn dispatch(frame: &mut InterruptFrame) {
+pub fn dispatch(frame: &mut InterruptFrame, fx: &mut FxState) {
     let address = HANDLER.load(Ordering::Acquire);
     if address == 0 {
         // No handler yet: refuse the call rather than running wild.
@@ -39,5 +39,5 @@ pub fn dispatch(frame: &mut InterruptFrame) {
     // SAFETY: the address was stored by `install` from a function item of the
     // declared type.
     let handler: Handler = unsafe { core::mem::transmute(address) };
-    handler(frame);
+    handler(frame, fx);
 }

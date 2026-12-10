@@ -649,6 +649,17 @@ pub fn resource_by_id<'a>(
     id: u16,
     language: u16,
 ) -> Result<Option<&'a [u8]>, PeError> {
+    Ok(resource_with_rva(data, image, kind, id, language)?.map(|(_, bytes)| bytes))
+}
+
+/// Like [`resource_by_id`], also returning the RVA for pointer-based APIs.
+pub fn resource_with_rva<'a>(
+    data: &'a [u8],
+    image: &Image,
+    kind: u16,
+    id: u16,
+    language: u16,
+) -> Result<Option<(u32, &'a [u8])>, PeError> {
     let (rva, size) = image.resources;
     if rva == 0 || size == 0 {
         return Ok(None);
@@ -665,7 +676,10 @@ pub fn resource_by_id<'a>(
     root.get(leaf..leaf + 16).ok_or(PeError::BadOffset)?;
     let bytes_rva = u32_at(root, leaf)?;
     let length = u32_at(root, leaf + 4)?;
-    file_bytes(data, image, bytes_rva, length).map(Some)
+    if bytes_rva.checked_add(length).is_none_or(|end| end > image.size_of_image) {
+        return Err(PeError::BadOffset);
+    }
+    file_bytes(data, image, bytes_rva, length).map(|bytes| Some((bytes_rva, bytes)))
 }
 
 fn subdirectory(entry: u32) -> Result<usize, PeError> {

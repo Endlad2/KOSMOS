@@ -135,7 +135,7 @@ fn read(fd: i32, pointer: u64, length: usize) -> i64 {
 /// Returns `None` when any page of the range is outside user space or is not
 /// mapped.  Every page is checked, not just the first one: a buffer that starts
 /// in user space and ends in kernel memory is exactly the attack this stops.
-fn user_pointer(pointer: u64, length: usize) -> Option<*mut u8> {
+pub(crate) fn user_pointer(pointer: u64, length: usize) -> Option<*mut u8> {
     if length == 0 {
         return Some(pointer as *mut u8);
     }

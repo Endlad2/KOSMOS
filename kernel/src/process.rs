@@ -187,7 +187,7 @@ pub fn run_image(name: &str, entry: u64, _image_base: u64, _image_size: u64) -> 
             9,
         );
         // The return address the program sees on entry.
-        core::ptr::write_volatile((STACK_TOP - 8) as *mut u64, EXIT_TRAMPOLINE);
+        core::ptr::write_volatile((STACK_TOP - 40) as *mut u64, EXIT_TRAMPOLINE);
     }
 
     kinfo!("entering ring 3 at {entry:#x}, stack top {STACK_TOP:#x}");
@@ -207,9 +207,9 @@ pub fn run_image(name: &str, entry: u64, _image_base: u64, _image_size: u64) -> 
     // SAFETY: the image and the stack are mapped and user accessible, and the
     // kernel stack in the TSS is valid.
     //
-    // `STACK_TOP - 8` holds the return address, which puts `rsp` where the
+    // `STACK_TOP - 40` holds the return address, which puts `rsp` where the
     // Windows convention says a function's caller leaves it.
-    let code = unsafe { usermode::enter(entry, STACK_TOP - 8) } as i32;
+    let code = unsafe { usermode::enter(entry, STACK_TOP - 40) } as i32;
 
     kinfo!("process {} exited with code {code}", process.id);
     process.release();

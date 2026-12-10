@@ -420,6 +420,28 @@ impl Host for KernelHost {
         crate::objects::duplicate(handle, access)
     }
 
+    fn module_base(&self, name: Option<&str>) -> Option<u64> {
+        let name = name.map(|n| n.rsplit(['\\', '/']).next().unwrap_or(n));
+        crate::pe_loader::module_base(name)
+            .or_else(|| name.and_then(crate::dlls::module_base))
+    }
+
+    fn is_system_module(&self, base: u64) -> bool {
+        crate::dlls::is_system_module(base)
+    }
+
+    fn module_proc(&self, base: u64, name: &str) -> Option<u64> {
+        crate::dlls::proc_by_name(base, name)
+    }
+
+    fn string_resource(&self, base: u64, id: u16) -> Option<(u64, Vec<u16>)> {
+        crate::pe_loader::string_resource(base, id)
+    }
+
+    fn user_buffer(&self, address: usize, length: usize) -> bool {
+        crate::syscall::user_pointer(address as u64, length).is_some()
+    }
+
     fn map_user_memory(&mut self, size: usize) -> Option<u64> {
         // Round to whole pages: the heap asks for chunks, and a partial page
         // would leave the rest of it unusable and unmapped.

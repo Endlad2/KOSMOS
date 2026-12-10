@@ -36,14 +36,18 @@
 
 extern crate alloc;
 
+pub mod crt_data;
 pub mod gdi32;
 pub mod heap;
 pub mod host;
 pub mod kernel32;
+#[allow(non_snake_case)]
+pub mod loader_api;
 pub mod module;
 pub mod modules;
 pub mod msvcrt;
 pub mod ntdll;
+pub mod resources;
 pub mod types;
 pub mod user32;
 pub mod unwind;

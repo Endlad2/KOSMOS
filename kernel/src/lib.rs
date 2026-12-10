@@ -193,13 +193,13 @@ fn report_memory(boot_info: &BootInfo) {
 
 /// Bridge between the architecture specific interrupt frame and the portable
 /// system call dispatcher.
-fn syscall_entry(frame: &mut arch::cpu::idt::InterruptFrame) {
+fn syscall_entry(frame: &mut arch::cpu::idt::InterruptFrame, fx: &mut arch::cpu::idt::FxState) {
     // A Win32 thunk puts a function identifier in `rax`, well above the range
     // KOSMOS uses for its own system calls.  Those calls need the whole register
     // frame, because the Windows convention passes arguments in different
     // registers and partly on the stack.
     if thunks::is_win32_call(frame.rax) {
-        frame.rax = thunks::dispatch(frame);
+        frame.rax = thunks::dispatch(frame, fx);
         return;
     }
     let result = syscall::dispatch(frame.rax, frame.rdi, frame.rsi, frame.rdx);
@@ -348,7 +348,7 @@ fn run_init() {
     thunks::build();
     dlls::load_all();
 
-    let loaded = match pe_loader::load(&image) {
+    let loaded = match pe_loader::load(image, &path, &command_line) {
         Ok(loaded) => loaded,
         Err(error) => {
             kerror!("cannot load {path}: {error:?}");
@@ -362,6 +362,7 @@ fn run_init() {
     kosmos_log::set_max_level(kosmos_log::Level::Warn);
 
     let code = process::run_image(&shell, loaded.entry, loaded.base, loaded.size);
+    pe_loader::unload(loaded.base);
     kosmos_log::kwarn!("{shell} finished with code {code}");
 }
 

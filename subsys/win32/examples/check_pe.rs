@@ -25,6 +25,7 @@ fn run() -> Result<bool, String> {
         let lower = dll.to_ascii_lowercase();
         let module = lower.strip_suffix(".dll").unwrap_or(&lower);
         let matched = import.as_str().is_some_and(|symbol| {
+            kosmos_win32::crt_data::Export::from_import(dll, symbol).is_some() ||
             modules.iter().any(|(name, exports)| module == *name &&
                 exports.iter().any(|export| export.name.eq_ignore_ascii_case(symbol)))
         });

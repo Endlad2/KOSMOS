@@ -112,20 +112,21 @@ fn load_one(name: &str, image: &[u8]) -> Result<Module, &'static str> {
     }
 
     // Patch every thunk with the id the kernel assigned to that name.
-    let mut patched = 0usize;
-    for export in &exports {
+    let total = exports.len();
+    exports.retain(|export| {
         let Some(id) = crate::thunks::id_for(name, &export.name) else {
             kwarn!("dll: {name}!{} is not implemented by the kernel", export.name);
-            continue;
+            return false;
         };
         if patch_thunk(export.address, id) {
-            patched += 1;
+            true
         } else {
             kwarn!("dll: {name}!{} does not look like a thunk", export.name);
+            false
         }
-    }
-    if patched != exports.len() {
-        kwarn!("dll: {name}: only {patched} of {} exports are callable", exports.len());
+    });
+    if exports.len() != total {
+        kwarn!("dll: {name}: only {} of {total} exports are callable", exports.len());
     }
 
     Ok(Module { name: String::from(name), base, size, exports })
@@ -158,6 +159,26 @@ pub fn resolve(module: &str, symbol: &str) -> Option<u64> {
         .exports
         .iter()
         .find(|export| export.name.eq_ignore_ascii_case(symbol))
+        .map(|export| export.address)
+}
+
+/// A system DLL handle is the image's actual load address.
+pub fn module_base(name: &str) -> Option<u64> {
+    let modules = unsafe { &*core::ptr::addr_of!(MODULES) };
+    modules.iter().find(|module| crate::thunks::same_module(&module.name, name))
+        .map(|module| module.base)
+}
+
+/// An installed system DLL is pinned for the whole boot.
+pub fn is_system_module(base: u64) -> bool {
+    let modules = unsafe { &*core::ptr::addr_of!(MODULES) };
+    modules.iter().any(|module| module.base == base)
+}
+
+pub fn proc_by_name(base: u64, name: &str) -> Option<u64> {
+    let modules = unsafe { &*core::ptr::addr_of!(MODULES) };
+    modules.iter().find(|module| module.base == base)?.exports.iter()
+        .find(|export| export.name == name)
         .map(|export| export.address)
 }
 

@@ -470,7 +470,7 @@ extern "C" fn user_thread_entry() -> u64 {
     // SAFETY: the stack was mapped for this thread.
     unsafe {
         core::ptr::write_volatile(
-            (start.stack_top - 8) as *mut u64,
+            (start.stack_top - 40) as *mut u64,
             crate::process::EXIT_TRAMPOLINE,
         );
     }
@@ -478,7 +478,7 @@ extern "C" fn user_thread_entry() -> u64 {
     // SAFETY: the entry point and stack are mapped and user accessible, and the
     // kernel stack recorded in the TSS is this thread's own.
     let code = unsafe {
-        crate::arch::cpu::usermode::enter_with(start.entry, start.stack_top - 8, start.parameter)
+        crate::arch::cpu::usermode::enter_with(start.entry, start.stack_top - 40, start.parameter)
     };
 
     kernel_stack.release();

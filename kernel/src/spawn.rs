@@ -61,7 +61,7 @@ static mut DEPTH: usize = 0;
 /// Load `image` and run it, returning its exit code.
 ///
 /// `command_line` is what the child sees through `GetCommandLineW`.
-pub fn run(image: &[u8], name: &str, command_line: &str) -> Result<i32, SpawnError> {
+pub fn run(image: Vec<u8>, name: &str, command_line: &str) -> Result<i32, SpawnError> {
     // SAFETY: single threaded; a program runs to completion before the next one
     // starts, so this counter is only ever touched in one place at a time.
     let depth = unsafe { *core::ptr::addr_of!(DEPTH) };
@@ -70,7 +70,7 @@ pub fn run(image: &[u8], name: &str, command_line: &str) -> Result<i32, SpawnErr
         return Err(SpawnError::TooDeep);
     }
 
-    let loaded = crate::pe_loader::load(image)?;
+    let loaded = crate::pe_loader::load(image, name, command_line)?;
     kdebug!("spawn: {name} at {:#x}, depth {}", loaded.base, depth + 1);
 
     // Each level gets its own stack and its own trampoline page.
@@ -144,8 +144,8 @@ fn run_at(entry: u64, stack_top: u64, command_line: &str) -> Result<i32, SpawnEr
     // SAFETY: the trampoline page is mapped, writable and executable.
     unsafe {
         let code = trampoline as *mut u8;
-        core::ptr::copy_nonoverlapping([0xB8u8, 1, 0, 0, 0, 0xCD, 0x80].as_ptr(), code, 7);
-        core::ptr::write_volatile((stack_top - 8) as *mut u64, trampoline);
+        core::ptr::copy_nonoverlapping([0x89u8, 0xC7, 0xB8, 1, 0, 0, 0, 0xCD, 0x80].as_ptr(), code, 9);
+        core::ptr::write_volatile((stack_top - 40) as *mut u64, trampoline);
     }
 
     let Some(kernel_stack) = KernelStack::allocate() else {
@@ -162,7 +162,7 @@ fn run_at(entry: u64, stack_top: u64, command_line: &str) -> Result<i32, SpawnEr
     kdebug!("spawn: entering ring 3 at {entry:#x}, stack {stack_top:#x}");
     // SAFETY: the image, the stack and the trampoline are mapped and user
     // accessible, and the kernel stack is ours.
-    let code = unsafe { usermode::enter_nested(entry, stack_top - 8, kernel_stack.top) } as i32;
+    let code = unsafe { usermode::enter_nested(entry, stack_top - 40, kernel_stack.top) } as i32;
 
     // SAFETY: single threaded.
     unsafe { *core::ptr::addr_of_mut!(DEPTH) = depth };
@@ -208,7 +208,7 @@ pub fn run_file(path: &str, command_line: &str) -> Option<i32> {
         kerror!("spawn: {path} not found");
         return None;
     };
-    match run(&image, path, command_line) {
+    match run(image, path, command_line) {
         Ok(code) => Some(code),
         Err(error) => {
             kerror!("spawn: {path}: {error:?}");

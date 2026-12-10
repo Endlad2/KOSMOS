@@ -43,6 +43,19 @@ pub struct InterruptFrame {
     pub ss: u64,
 }
 
+/// Legacy x87/SSE state saved on the interrupt stack (FXSAVE64 layout).
+#[repr(C, align(16))]
+pub struct FxState {
+    prefix: core::mem::MaybeUninit<[u8; 160]>,
+    pub xmm: [[u8; 16]; 16],
+    tail: core::mem::MaybeUninit<[u8; 96]>,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<FxState>() == 512);
+    assert!(core::mem::offset_of!(FxState, xmm) == 160);
+};
+
 global_asm!(
     r#"
     .global isr0
@@ -309,7 +322,16 @@ isr_common:
     mov rdi, rsp
     mov rbp, rsp
     and rsp, 0xFFFFFFFFFFFFFFF0
+    sub rsp, 512
+    fxsave64 [rsp]
+    mov rsi, rsp
+    # Do not let the interrupted program's rounding mode or unmasked
+    # exceptions leak into kernel code. The original state is restored below.
+    fninit
+    ldmxcsr [rip + kosmos_default_mxcsr]
+    cld
     call interrupt_dispatch
+    fxrstor64 [rsp]
     mov rsp, rbp
 
     pop r15
@@ -330,6 +352,12 @@ isr_common:
 
     add rsp, 16
     iretq
+
+    .pushsection .rodata
+    .p2align 2
+kosmos_default_mxcsr:
+    .long 0x1f80
+    .popsection
 "#
 );
 
@@ -562,7 +590,7 @@ fn exception_name(vector: u64) -> Option<(&'static str, &'static str)> {
 /// # Safety
 /// Only the assembly stub may call this, with a valid frame pointer.
 #[no_mangle]
-pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
+pub unsafe extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame, fx: *mut FxState) {
     // SAFETY: the stub passes a pointer to a frame it just built on the stack.
     let frame = unsafe { &mut *frame };
     INTERRUPTS.fetch_add(1, Ordering::Relaxed);
@@ -577,7 +605,7 @@ pub extern "C" fn interrupt_dispatch(frame: *mut InterruptFrame) {
             pic::end_of_interrupt(irq);
         }
         vector if vector as u64 == crate::cpu::syscall::VECTOR => {
-            crate::cpu::syscall::dispatch(frame);
+            crate::cpu::syscall::dispatch(frame, &mut *fx);
         }
         0..=31 => {
             let (short, long) = exception_name(frame.vector).unwrap_or(("exception", ""));

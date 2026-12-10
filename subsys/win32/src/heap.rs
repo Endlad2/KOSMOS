@@ -63,7 +63,9 @@ impl UserHeap {
     /// Returns the address the program should use, or `None` when the kernel
     /// will not give us more memory.
     pub fn allocate(&mut self, size: usize, align: usize) -> Option<u64> {
-        if size == 0 {
+        // The size is user-controlled; leave headroom for the header and
+        // both block and page alignment.
+        if size == 0 || size > isize::MAX as usize - 8192 {
             return None;
         }
         let align = align.max(GRANULE as usize) as u64;
