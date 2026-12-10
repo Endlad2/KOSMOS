@@ -213,6 +213,7 @@ version = "0.1.0"
 dependencies = [
  "kosmos-log",
  "kosmos-nt",
+ "kosmos-pe",
  "kosmos-rtc",
  "kosmos-rtl",
 ]

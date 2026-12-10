@@ -22,6 +22,8 @@
 
 use core::mem::size_of;
 
+pub mod dialog;
+
 /// `MZ` signature at the start of a DOS header.
 pub const DOS_MAGIC: u16 = 0x5A4D;
 /// `PE\0\0` signature after the DOS stub.
@@ -149,6 +151,8 @@ pub struct Image {
     pub export_rva: u32,
     /// Size of the export directory.
     pub export_size: u32,
+    /// RVA and byte size of the PE resource directory.
+    pub resources: (u32, u32),
     /// Number of sections.
     pub section_count: u16,
 }
@@ -216,6 +220,13 @@ pub fn parse(data: &[u8]) -> Result<Image, PeError> {
         )
     };
 
+    let dirs = if is_64 { 112 } else { 96 };
+    let resources = if optional_size >= dirs + 3 * 8 && u32_at(data, optional + dirs - 4)? >= 3 {
+        (u32_at(data, optional + dirs + 2 * 8)?, u32_at(data, optional + dirs + 2 * 8 + 4)?)
+    } else {
+        (0, 0)
+    };
+
     let image = Image {
         image_base,
         entry_point: u32_at(data, optional + 16)?,
@@ -241,6 +252,7 @@ pub fn parse(data: &[u8]) -> Result<Image, PeError> {
         } else {
             u32_at(data, optional + 96 + 4)?
         },
+        resources,
         section_count,
     };
 
@@ -440,97 +452,115 @@ impl<'a> ImportName<'a> {
     }
 }
 
-/// Visit every import of `image`.
+/// Enumerate PE imports without mapping or modifying the image.
 ///
-/// The callback receives the name of the DLL being imported from and the symbol
-/// being requested.  It returns the address the import should be bound to.
-/// Returning `None` aborts loading with [`PeError::UnresolvedImport`].
-///
-/// `memory` is the mapped image, and the import address table is written into
-/// it directly.
-pub fn resolve_imports(
+/// Each visitor receives the DLL, the name or ordinal, and the IAT slot RVA.
+/// A visitor error stops traversal; file and RVA bounds are checked before
+/// handing an item to the visitor.
+pub fn for_each_import(
     data: &[u8],
     image: &Image,
-    memory: &mut [u8],
-    base_address: u64,
-    mut resolve: impl FnMut(&str, ImportName<'_>) -> Option<u64>,
+    mut visit: impl FnMut(&str, ImportName<'_>, u32) -> Result<(), PeError>,
 ) -> Result<usize, PeError> {
     if image.import_rva == 0 || image.import_size == 0 {
         return Ok(0);
     }
-
-    let mut descriptor = rva_to_offset(data, image, image.import_rva)?;
-    let mut bound = 0usize;
-    let end = descriptor + image.import_size as usize;
-
-    while descriptor + 20 <= end {
-        let original_thunk = u32_at(data, descriptor)?;
-        let name_rva = u32_at(data, descriptor + 12)?;
-        let first_thunk = u32_at(data, descriptor + 16)?;
-        if original_thunk == 0 && name_rva == 0 && first_thunk == 0 {
-            break; // terminator
+    let table = file_bytes(data, image, image.import_rva, image.import_size)?;
+    let stride: u32 = if image.is_64 { 8 } else { 4 };
+    let ordinal_flag = if image.is_64 { 1u64 << 63 } else { 1u64 << 31 };
+    let mut count = 0;
+    for descriptor in table.chunks_exact(20) {
+        if descriptor.iter().all(|&b| b == 0) {
+            return Ok(count);
         }
-
-        let dll = core::str::from_utf8(read_string(data, rva_to_offset(data, image, name_rva)?)?)
+        let original_thunk = u32_at(descriptor, 0)?;
+        let name_rva = u32_at(descriptor, 12)?;
+        let first_thunk = u32_at(descriptor, 16)?;
+        if name_rva == 0 || first_thunk == 0 {
+            return Err(PeError::BadData);
+        }
+        let dll = core::str::from_utf8(cstr_rva(data, image, name_rva)?)
             .map_err(|_| PeError::BadData)?;
+        if dll.is_empty() {
+            return Err(PeError::BadData);
+        }
         let lookup = if original_thunk != 0 { original_thunk } else { first_thunk };
-        let mut index = 0usize;
-        let thunk_size = if image.is_64 { 8 } else { 4 };
-
+        let mut delta = 0u32;
         loop {
-            let thunk_offset = rva_to_offset(data, image, lookup)? + index * thunk_size;
-            let (name, ordinal) = if image.is_64 {
-                let value = u64_at(data, thunk_offset)?;
-                if value == 0 {
-                    break;
-                }
-                if value & (1 << 63) != 0 {
-                    (None, (value & 0xFFFF) as u16)
-                } else {
-                    let hint = rva_to_offset(data, image, value as u32)?;
-                    (Some(read_string(data, hint + 2)?), 0)
-                }
+            let rva = lookup.checked_add(delta).ok_or(PeError::BadOffset)?;
+            let bytes = file_bytes(data, image, rva, stride)?;
+            let value = if image.is_64 { u64_at(bytes, 0)? } else { u64::from(u32_at(bytes, 0)?) };
+            if value == 0 {
+                break;
+            }
+            let name = if value & ordinal_flag != 0 {
+                ImportName { name: &[], ordinal: (value & 0xFFFF) as u16 }
             } else {
-                let value = u32_at(data, thunk_offset)?;
-                if value == 0 {
-                    break;
+                let rva = u32::try_from(value).map_err(|_| PeError::BadOffset)?;
+                file_bytes(data, image, rva, 2)?; // the hint precedes the name
+                let name = cstr_rva(data, image, rva.checked_add(2).ok_or(PeError::BadOffset)?)?;
+                if name.is_empty() {
+                    return Err(PeError::BadData);
                 }
-                if value & (1 << 31) != 0 {
-                    (None, (value & 0xFFFF) as u16)
-                } else {
-                    let hint = rva_to_offset(data, image, value)?;
-                    (Some(read_string(data, hint + 2)?), 0)
-                }
+                ImportName { name, ordinal: 0 }
             };
-
-            let import = ImportName { name: name.unwrap_or(&[]), ordinal };
-            let Some(address) = resolve(dll, import) else {
-                return Err(PeError::UnresolvedImport);
-            };
-
-            // The import address table is written in the *mapped image*, which
-            // is indexed by RVA.  Reading the thunk above needed a file offset;
-            // writing the result does not.
-            let slot = first_thunk as usize + index * thunk_size;
-            if slot + thunk_size > memory.len() {
+            let slot = first_thunk.checked_add(delta).ok_or(PeError::BadOffset)?;
+            if slot.checked_add(stride).ok_or(PeError::BadOffset)? > image.size_of_image {
                 return Err(PeError::BadOffset);
             }
-            // Relocations have already been applied to the image, but the
-            // import table is still zero at this point: write the absolute
-            // address of the resolved function.
-            if image.is_64 {
-                memory[slot..slot + 8].copy_from_slice(&address.to_le_bytes());
-            } else {
-                memory[slot..slot + 4].copy_from_slice(&(address as u32).to_le_bytes());
-            }
-            let _ = base_address;
-            bound += 1;
-            index += 1;
+            visit(dll, name, slot)?;
+            count += 1;
+            delta = delta.checked_add(stride).ok_or(PeError::BadOffset)?;
         }
-
-        descriptor += 20;
     }
-    Ok(bound)
+    Err(PeError::BadData) // missing all-zero descriptor
+}
+
+/// Resolve every import and write the addresses into the mapped image's IAT.
+pub fn resolve_imports(
+    data: &[u8],
+    image: &Image,
+    memory: &mut [u8],
+    _base_address: u64,
+    mut resolve: impl FnMut(&str, ImportName<'_>) -> Option<u64>,
+) -> Result<usize, PeError> {
+    for_each_import(data, image, |dll, name, slot| {
+        let address = resolve(dll, name).ok_or(PeError::UnresolvedImport)?;
+        let address = address.to_le_bytes();
+        let stride = if image.is_64 { 8 } else { 4 };
+        let slot = slot as usize;
+        memory.get_mut(slot..slot + stride).ok_or(PeError::BadOffset)?
+            .copy_from_slice(&address[..stride]);
+        Ok(())
+    })
+}
+
+fn cstr_rva<'a>(data: &'a [u8], image: &Image, rva: u32) -> Result<&'a [u8], PeError> {
+    let bytes = file_tail(data, image, rva)?;
+    let end = bytes.iter().position(|&b| b == 0).ok_or(PeError::BadData)?;
+    Ok(&bytes[..end])
+}
+
+/// Bytes starting at an RVA up to the end of the same file-backed section.
+fn file_tail<'a>(data: &'a [u8], image: &Image, rva: u32) -> Result<&'a [u8], PeError> {
+    if rva < image.size_of_headers {
+        return data.get(rva as usize..image.size_of_headers as usize).ok_or(PeError::BadOffset);
+    }
+    for i in 0..image.section_count {
+        let section = section(data, image, i)?;
+        if let Some(delta) = rva.checked_sub(section.virtual_address) {
+            if delta < section.raw_size {
+                let start = section.raw_offset.checked_add(delta).ok_or(PeError::BadOffset)? as usize;
+                let end = section.raw_offset.checked_add(section.raw_size).ok_or(PeError::BadOffset)? as usize;
+                return data.get(start..end).ok_or(PeError::BadOffset);
+            }
+        }
+    }
+    Err(PeError::BadOffset)
+}
+
+fn file_bytes<'a>(data: &'a [u8], image: &Image, rva: u32, length: u32) -> Result<&'a [u8], PeError> {
+    file_tail(data, image, rva)?.get(..length as usize).ok_or(PeError::BadOffset)
 }
 
 /// Visit every export of `image`.
@@ -606,4 +636,163 @@ fn read_string(data: &[u8], offset: usize) -> Result<&[u8], PeError> {
 /// Address of a symbol in a mapped image, given its RVA.
 pub fn image_address(base_address: u64, rva: u32) -> u64 {
     base_address + rva as u64
+}
+
+/// Find a numeric Win32 resource (for example RT_DIALOG = 5).
+///
+/// Select the requested language, then neutral language 0, then the first
+/// numeric language. The returned bytes borrow the original, unmapped file.
+pub fn resource_by_id<'a>(
+    data: &'a [u8],
+    image: &Image,
+    kind: u16,
+    id: u16,
+    language: u16,
+) -> Result<Option<&'a [u8]>, PeError> {
+    let (rva, size) = image.resources;
+    if rva == 0 || size == 0 {
+        return Ok(None);
+    }
+    let root = file_bytes(data, image, rva, size)?;
+    let Some(kind) = resource_entry(root, 0, kind, false)? else { return Ok(None) };
+    let Some(name) = resource_entry(root, subdirectory(kind)?, id, false)? else { return Ok(None) };
+    let languages = subdirectory(name)?;
+    let Some(leaf) = resource_entry(root, languages, language, true)? else { return Ok(None) };
+    if leaf & 0x8000_0000 != 0 {
+        return Err(PeError::BadData);
+    }
+    let leaf = leaf as usize;
+    root.get(leaf..leaf + 16).ok_or(PeError::BadOffset)?;
+    let bytes_rva = u32_at(root, leaf)?;
+    let length = u32_at(root, leaf + 4)?;
+    file_bytes(data, image, bytes_rva, length).map(Some)
+}
+
+fn subdirectory(entry: u32) -> Result<usize, PeError> {
+    if entry & 0x8000_0000 == 0 {
+        return Err(PeError::BadData);
+    }
+    Ok((entry & 0x7fff_ffff) as usize)
+}
+
+fn resource_entry(root: &[u8], offset: usize, id: u16, fallback: bool) -> Result<Option<u32>, PeError> {
+    let named = usize::from(u16_at(root, offset + 12)?);
+    let count = usize::from(u16_at(root, offset + 14)?);
+    let start = offset + 16 + named * 8;
+    let entries = root.get(start..start + count * 8).ok_or(PeError::BadOffset)?;
+    let mut first = None;
+    let mut neutral = None;
+    for entry in entries.chunks_exact(8) {
+        let entry_id = u32_at(entry, 0)?;
+        if entry_id > u32::from(u16::MAX) {
+            return Err(PeError::BadData);
+        }
+        let target = u32_at(entry, 4)?;
+        if entry_id == u32::from(id) {
+            return Ok(Some(target));
+        }
+        if entry_id == 0 {
+            neutral = Some(target);
+        }
+        first.get_or_insert(target);
+    }
+    Ok(if fallback { neutral.or(first) } else { None })
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    fn put16(bytes: &mut [u8], offset: usize, n: u16) {
+        bytes[offset..offset + 2].copy_from_slice(&n.to_le_bytes());
+    }
+    fn put32(bytes: &mut [u8], offset: usize, n: u32) {
+        bytes[offset..offset + 4].copy_from_slice(&n.to_le_bytes());
+    }
+    fn put64(bytes: &mut [u8], offset: usize, n: u64) {
+        bytes[offset..offset + 8].copy_from_slice(&n.to_le_bytes());
+    }
+
+    fn image() -> ([u8; 1024], Image) {
+        // Minimal PE32+: all tables live inside file-backed headers.
+        let mut bytes = [0; 1024];
+        put16(&mut bytes, 0, DOS_MAGIC);
+        put32(&mut bytes, 0x3c, 0x40);
+        put32(&mut bytes, 0x40, PE_MAGIC);
+        put16(&mut bytes, 0x44, MACHINE_AMD64);
+        put16(&mut bytes, 0x54, 240);
+        let optional = 0x58;
+        put16(&mut bytes, optional, OPTIONAL_MAGIC_PE32_PLUS);
+        put32(&mut bytes, optional + 56, 1024);
+        put32(&mut bytes, optional + 60, 1024);
+        put32(&mut bytes, optional + 108, 16);
+        put32(&mut bytes, optional + 120, 0x160);
+        put32(&mut bytes, optional + 124, 40);
+        put32(&mut bytes, optional + 128, 0x280);
+        put32(&mut bytes, optional + 132, 0x80);
+        // Named and ordinal imports, plus terminators.
+        put32(&mut bytes, 0x160, 0x1b0);
+        put32(&mut bytes, 0x16c, 0x1a0);
+        put32(&mut bytes, 0x170, 0x200);
+        bytes[0x1a0..0x1a9].copy_from_slice(b"test.dll\0");
+        put64(&mut bytes, 0x1b0, 0x1d0);
+        put64(&mut bytes, 0x1b8, (1 << 63) | 42);
+        bytes[0x1d2..0x1d7].copy_from_slice(b"Test\0");
+        let image = parse(&bytes).unwrap();
+        (bytes, image)
+    }
+
+    #[test]
+    fn enumeration_and_binding_share_the_same_slots() {
+        let (bytes, image) = image();
+        assert_eq!(for_each_import(&bytes, &image, |dll, name, slot| {
+            assert_eq!(dll, "test.dll");
+            match slot {
+                0x200 => assert_eq!(name.as_str(), Some("Test")),
+                0x208 => assert_eq!(name.ordinal, 42),
+                _ => panic!("unexpected IAT slot"),
+            }
+            Ok(())
+        }), Ok(2));
+        let mut memory = [0; 1024];
+        assert_eq!(resolve_imports(&bytes, &image, &mut memory, 0, |_, name| {
+            Some(if name.as_str().is_some() { 1 } else { 2 })
+        }), Ok(2));
+        assert_eq!(u64_at(&memory, 0x200), Ok(1));
+        assert_eq!(u64_at(&memory, 0x208), Ok(2));
+    }
+
+    #[test]
+    fn rejects_iat_outside_the_image() {
+        let (mut bytes, image) = image();
+        put32(&mut bytes, 0x170, 1024);
+        assert_eq!(for_each_import(&bytes, &image, |_, _, _| panic!()), Err(PeError::BadOffset));
+    }
+
+    #[test]
+    fn resource_lookup_exact_language_and_neutral_fallback() {
+        let (mut bytes, image) = image();
+        let base = 0x280;
+        for (dir, count) in [(0, 1), (24, 1), (48, 2)] {
+            put16(&mut bytes, base + dir + 14, count);
+        }
+        for (entry, id, target) in [
+            (16, 5, 0x80000018), (40, 102, 0x80000030),
+            (64, 0, 80), (72, 1033, 96),
+        ] {
+            put32(&mut bytes, base + entry, id);
+            put32(&mut bytes, base + entry + 4, target);
+        }
+        for (entry, rva) in [(80, 0x310), (96, 0x320)] {
+            put32(&mut bytes, base + entry, rva);
+            put32(&mut bytes, base + entry + 4, 1);
+        }
+        bytes[0x310] = b'N';
+        bytes[0x320] = b'E';
+        assert_eq!(resource_by_id(&bytes, &image, 5, 102, 1033), Ok(Some(&b"E"[..])));
+        assert_eq!(resource_by_id(&bytes, &image, 5, 102, 999), Ok(Some(&b"N"[..])));
+        assert_eq!(resource_by_id(&bytes, &image, 5, 99, 0), Ok(None));
+        put32(&mut bytes, base + 80, 1024);
+        assert_eq!(resource_by_id(&bytes, &image, 5, 102, 0), Err(PeError::BadOffset));
+    }
 }

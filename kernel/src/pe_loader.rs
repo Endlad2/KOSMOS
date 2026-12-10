@@ -74,7 +74,7 @@ pub fn map_at(
         let frame = match frames::allocate_zeroed() {
             Some(frame) => frame,
             None => {
-                release(&mapped);
+                release(base, &mapped);
                 return Err(PeError::TooLarge);
             }
         };
@@ -89,7 +89,7 @@ pub fn map_at(
         if !ok {
             // SAFETY: the frame is ours and unused.
             unsafe { frames::free(frame) };
-            release(&mapped);
+            release(base, &mapped);
             return Err(PeError::TooLarge);
         }
         mapped.push(frame);
@@ -99,7 +99,7 @@ pub fn map_at(
     // space.
     let memory = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, size as usize) };
     if let Err(error) = kosmos_pe::map_image(image, parsed, memory) {
-        release(&mapped);
+        release(base, &mapped);
         return Err(error);
     }
     Ok(mapped)
@@ -116,6 +116,19 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
     if parsed.machine != kosmos_pe::MACHINE_AMD64 {
         kerror!("image is for machine {:#x}, not x86-64", parsed.machine);
         return Err(PeError::UnsupportedMachine(parsed.machine));
+    }
+
+    // Report all absent dependencies in one run and reject before mapping.
+    let mut missing = 0usize;
+    kosmos_pe::for_each_import(image, &parsed, |module, name, _| {
+        if resolve_import(module, name).is_none() {
+            missing += 1;
+        }
+        Ok(())
+    })?;
+    if missing != 0 {
+        kerror!("win32: {missing} unresolved PE imports");
+        return Err(PeError::UnresolvedImport);
     }
 
     let size = u64::from(parsed.size_of_image);
@@ -165,27 +178,25 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, PeError> {
     let relocations = match kosmos_pe::apply_relocations(image, &parsed, memory, base) {
         Ok(count) => count,
         Err(error) => {
-            release(&mapped);
+            release(base, &mapped);
             return Err(error);
         }
     };
-
-    // Record the image before resolving imports: a program may import from
-    // itself or from another image already loaded.
-    // SAFETY: single threaded loader.
-    unsafe {
-        (*core::ptr::addr_of_mut!(LOADED)).push((String::from("image"), base, size));
-    }
 
     let imports = match kosmos_pe::resolve_imports(image, &parsed, memory, base, |module, name| {
         resolve_import(module, name)
     }) {
         Ok(count) => count,
         Err(error) => {
-            release(&mapped);
+            release(base, &mapped);
             return Err(error);
         }
     };
+
+    // SAFETY: single threaded loader. Record only complete mappings.
+    unsafe {
+        (*core::ptr::addr_of_mut!(LOADED)).push((String::from("image"), base, size));
+    }
 
     let entry = base + u64::from(parsed.entry_point);
     kinfo!(
@@ -228,10 +239,12 @@ pub fn unload(base: u64) {
 }
 
 /// Free the frames backing a partially loaded image.
-fn release(frames: &[u64]) {
-    for &frame in frames {
-        // SAFETY: the frames came from the allocator and the image is being
-        // discarded.
-        unsafe { frames::free(frame) };
+fn release(base: u64, frames: &[u64]) {
+    for (index, &frame) in frames.iter().enumerate() {
+        // SAFETY: only mappings that this invocation created are recorded.
+        unsafe {
+            paging::unmap_page(base + index as u64 * PAGE_SIZE);
+            frames::free(frame);
+        }
     }
 }
